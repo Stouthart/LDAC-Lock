@@ -47,6 +47,8 @@ import java.util.Date
 private const val LOW_BATTERY = 15 // % and below in orange, as Android warns about its own battery.
 private const val MEDIA_QUIET_MS = 300L // Playback notices come several to a change: one read, this long after the last.
 
+private const val SETTINGS_OPEN = "settings_open" // In the screen's saved state: the App settings card is open
+
 private var View.shown: Boolean
     get() = visibility == View.VISIBLE
     set(v) {
@@ -82,16 +84,20 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     private lateinit var rate: SeekBar
     private lateinit var rateValue: TextView
     private lateinit var qualities: Array<TextView>
+    private lateinit var quality: Choices
     private lateinit var lock: TextView
     private lateinit var last: TextView
     private var a2dp: BluetoothA2dp? = null
     private var pending = false // A proxy request is out; Android answers once Bluetooth is on.
     private var started = false // Between onStart and onStop: a proxy that answers later is closed, not used.
-    private var gen = 0 // Drops encoder reads overtaken by a newer show(), by Bluetooth going off, or by onStop.
+    private var gen = 0 // Invalidates dump reads when the screen or Bluetooth state changes.
     private var reading = false // An encoder read is out, one at a time; a show() meanwhile asks for another.
     private var reread = false
     private var config: BluetoothCodecConfig? = null // The reported config the next encoder read is shown with.
     private var readFor: String? = null // The headphones it's for, whose read is kept for while music plays.
+    private var directReading = false // A read of the direct output is out, one at a time.
+    private var nextDirectRead: (() -> Unit)? = null // The one that waits behind it: the newest alone.
+    private var displayedDirectCodecHz: Int? = null // The LDAC rate the direct line on screen was told against.
 
     // Live while visible: Bluetooth on/off, headphones (dis)connecting, the active headset changing, the codec changing;
     // a battery change only redraws the device line, with no look at the codec.
@@ -127,9 +133,14 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     }
     private val media = Runnable { if (started) session() }
 
-    // Playback stopped, or changed: the encoder read once nothing plays, as a dump then can't make the audio skip.
-    // Later than the button: music takes a moment to go quiet.
-    private val fresh = Runnable { if (started && !Last.isLocking && !audio.isMusicActive) show(again = true) }
+    // Playback started, stopped or changed: a look again. With nothing playing it reads the encoder, as a dump then
+    // can't make the audio skip; with music it asks only whether that plays past the mixer. Later than the button:
+    // music takes a moment to go quiet.
+    private val fresh = Runnable {
+        if (started && !Last.isLocking && (!audio.isMusicActive || dumpable() && Phone.path(this)?.hardware == true)) {
+            show(again = true)
+        }
+    }
     private var playing: Boolean? = null // What the play button shows: playing, waiting, or no app (no button).
     private var sessionReading = false // One read of the music app's state at a time; one more if asked meanwhile.
     private var sessionAgain = false
@@ -166,6 +177,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         summary = findViewById(R.id.summary)
         rate = findViewById(R.id.rate)
         rateValue = findViewById(R.id.rate_value)
+        quality = findViewById(R.id.quality)
         qualities = arrayOf(findViewById(R.id.quality_high), findViewById(R.id.quality_mid))
         lock = findViewById(R.id.lock)
         last = findViewById(R.id.last)
@@ -195,15 +207,14 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         }
         if (checkSelfPermission(BLUETOOTH_CONNECT) != PERMISSION_GRANTED) requestPermissions(arrayOf(BLUETOOTH_CONNECT), 0)
         appearance()
-        fold()
+        fold(b)
     }
 
     /**
-     * The App settings card opens and closes with a tap on its title row, the whole card while closed: closed at first,
-     * then as it was left.
+     * The App settings card opens and closes with a tap on its title row, the whole card while closed. Closed at each
+     * start; open again only where Android rebuilds the screen it was open on, as for a new Appearance ([saved]).
      */
-    private fun fold() {
-        val prefs = getSharedPreferences("settings", MODE_PRIVATE)
+    private fun fold(saved: Bundle?) {
         val header: View = findViewById(R.id.settings_header)
         val body: View = findViewById(R.id.settings_body)
         val chevron: View = findViewById(R.id.settings_chevron)
@@ -211,17 +222,22 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
             body.shown = o
             header.stateDescription = getString(if (o) R.string.expanded else R.string.collapsed)
         }
-        open(prefs.getBoolean("open", false)) // Closed at first: the settings are rarely changed.
+        open(saved?.getBoolean(SETTINGS_OPEN) == true)
         chevron.rotation = if (body.shown) 180f else 0f
         val card = body.parent as ViewGroup
+        card.layoutTransition.apply {
+            setDuration(MOVE_MS)
+            // The card grows while its rows fade in, and shrinks while they fade out: not one after the other.
+            setStartDelay(LayoutTransition.APPEARING, 0)
+            setStartDelay(LayoutTransition.CHANGE_DISAPPEARING, 0)
+        }
         var scroll: LayoutTransition.TransitionListener? = null // An open still to scroll into view.
         header.setOnClickListener {
             val o = !body.shown
-            prefs.edit().putBoolean("open", o).apply()
             scroll?.let { card.layoutTransition.removeTransitionListener(it) }
             scroll = null
             open(o)
-            chevron.animate().rotation(if (o) 180f else 0f).duration = 200
+            chevron.animate().rotation(if (o) 180f else 0f).duration = MOVE_MS
             if (o) scroll = into(card) { scroll === it }.also { card.layoutTransition.addTransitionListener(it) }
         }
     }
@@ -247,19 +263,16 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
             }
         }
 
-    /** System default, Light mode, Dark mode: Android recreates the screen in the new mode. */
+    /** System, Light, Dark: Android recreates the screen in the new mode. */
     private fun appearance() {
-        val choices = arrayOf<TextView>(findViewById(R.id.appearance_system), findViewById(R.id.appearance_light), findViewById(R.id.appearance_dark))
-        fun mark() {
-            val chosen = Appearance.get(this)
-            for ((i, v) in choices.withIndex()) segment(v, i == chosen)
-        }
+        val row: Choices = findViewById(R.id.appearance)
+        val choices = Array(row.childCount) { row.getChildAt(it) as TextView }
+        row.choose(Appearance.get(this))
         for ((i, v) in choices.withIndex()) v.setOnClickListener {
-            if (i == Appearance.get(this)) return@setOnClickListener
-            Appearance.set(this, i)
-            mark() // When the mode stays the same, as System default while the system is in that mode, nothing recreates.
+            if (i == row.chosen) return@setOnClickListener
+            // The pill slides first: a new mode has Android rebuild the screen, which would cut the slide short.
+            row.choose(i, slide = true) { Appearance.set(this, i) }
         }
-        mark()
         // The labels at one size: the largest, from 14 sp down to 11, at which the longest fits its third of the row.
         choices[0].addOnLayoutChangeListener { v, l, _, r, _, ol, _, or, _ ->
             if (r - l == or - ol) return@addOnLayoutChangeListener // Only on a new width.
@@ -274,6 +287,11 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
             }
             t.post { for (c in choices) c.setTextSize(TypedValue.COMPLEX_UNIT_SP, sp) } // Not inside the layout pass.
         }
+    }
+
+    override fun onSaveInstanceState(out: Bundle) {
+        super.onSaveInstanceState(out)
+        out.putBoolean(SETTINGS_OPEN, findViewById<View>(R.id.settings_body).shown)
     }
 
     override fun onStart() {
@@ -298,6 +316,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     override fun onStop() {
         started = false
         gen++
+        nextDirectRead = null
         unregisterReceiver(receiver)
         audio.unregisterAudioPlaybackCallback(playback)
         main.removeCallbacks(look)
@@ -340,13 +359,10 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
 
     override fun onServiceDisconnected(profile: Int) {
         a2dp = null
+        gen++
+        nextDirectRead = null
     }
 
-    private fun segment(v: TextView, on: Boolean) {
-        v.isSelected = on // TalkBack says "Selected" on the chosen one.
-        v.setBackgroundResource(if (on) R.drawable.segment_on else R.drawable.segment)
-        v.setTextColor(getColor(if (on) R.color.accent_text else R.color.text))
-    }
 
     private fun enable(v: View, on: Boolean) {
         v.isEnabled = on
@@ -369,10 +385,8 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         rateValue.text = khz(hz)
         rate.stateDescription = rateValue.text // TalkBack says "48 kHz", not "33 percent".
         val q = Quality.target(this)
-        for ((i, v) in qualities.withIndex()) {
-            v.text = getString(R.string.kbps, Quality.kbps(Quality.ALL[i], hz))
-            segment(v, Quality.ALL[i] == q)
-        }
+        for ((i, v) in qualities.withIndex()) v.text = getString(R.string.kbps, Quality.kbps(Quality.ALL[i], hz))
+        quality.choose(Quality.ALL.indexOf(q), slide = true) // A slide only where the choice is a new one
         val s = if (p?.hardware == true) R.string.lock_summary_direct else R.string.lock_summary_hop
         summary.text = getString(s, khz(hz), Quality.name(q))
         // A notice, as Pause playback first, is a lock refused, and a failed lock a problem too: in the warning colour.
@@ -412,14 +426,24 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     }
 
     /**
-     * Under the format, on RedMagic alone, whose mixer was measured at 48 kHz (the path keeps no other measured rate):
+     * Under the format, on RedMagic alone, whose mixer was measured at 48 kHz ([path] keeps no other measured rate):
      * music at 44.1 kHz is resampled once, to that, in grey, as nothing changes it; LDAC at another rate adds a resample,
      * in orange, as Sample rate avoids it. Not counted: the music's own rate isn't known. In software (Samsung) the mixer
-     * follows the codec: none.
+     * follows the codec: none. While a stream plays past the mixer, on a direct output at [direct] Hz, the line tells of
+     * that stream instead, whose rate is known: at LDAC's own it isn't resampled on the way, in green, as good news
+     * is; at another it is, once, in orange, as Sample rate avoids that too.
      */
-    private fun note(c: BluetoothCodecConfig) {
-        val p = Phone.path(this)
-        note.shown = c.isLdac && c.hz > 0 && p?.hardware == true && p.hz == 48000
+    private fun note(c: BluetoothCodecConfig, path: Path?, direct: Int? = null) {
+        displayedDirectCodecHz = null
+        if (c.isLdac && c.hz > 0 && direct != null) {
+            displayedDirectCodecHz = c.hz
+            val same = direct == c.hz
+            note.text = if (same) getString(R.string.direct_same, khz(direct)) else getString(R.string.direct_resampled, khz(direct), khz(c.hz))
+            note.setTextColor(getColor(if (same) R.color.success else R.color.warning))
+            note.shown = true
+            return
+        }
+        note.shown = c.isLdac && c.hz > 0 && path?.hardware == true && path.hz == 48000
         if (!note.shown) return
         val once = c.hz == 48000
         note.text = if (once) getString(R.string.resampled_once, khz(44100), khz(48000))
@@ -430,6 +454,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     /** Bluetooth off, no headphones, or no permission: only the message in the device card. */
     private fun empty(message: Int) {
         gen++ // A read still out would show a codec under this message.
+        nextDirectRead = null
         config = null // Nor may a second read queued behind it.
         name.setText(message)
         // Nothing to lock, as with Bluetooth off, in the warning colour; a request (Allow Nearby devices) stays plain.
@@ -445,6 +470,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     private fun show(again: Boolean = false) {
         val a = a2dp ?: return
         gen++
+        nextDirectRead = null
         config = null // Set again below for an encoder read; until then no read shows a codec from before.
         showLast()
         // A lock still running, from here or the tile, keeps its Locking… through a redraw, as the tile does; its result
@@ -468,15 +494,26 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         if (!again) state.shown = false
         if (!paired) return
 
-        val c = a.codecStatus(d)?.codecConfig ?: return
+        val c = a.codecStatus(d)?.codecConfig ?: run {
+            note.shown = false
+            return
+        }
         codec.text = c.codecLabel
         hiRes.shown = c.isLdac
         if (!again || !c.isLdac) spec.text = specText(c.hz, c.bits, c.mode) // On LDAC, encoder() sets it.
-        note(c)
+        val path = Phone.path(this)
+        val direct = started && !locking && c.isLdac && c.hz > 0 && path?.hardware == true && dumpable() && audio.isMusicActive
+        // Keep the last direct result while refreshing, but not against a different codec rate.
+        if (!again || !direct || displayedDirectCodecHz != c.hz) note(c, path)
+        if (direct) {
+            val g = gen
+            nextDirectRead = { readDirect(g, c, path) }
+            readNextDirect()
+        }
         if (!c.isLdac) return state(R.drawable.ic_warning, R.color.warning, getString(R.string.not_locked)) // Codec is in the panel.
 
         // The DSP's encoder isn't in the dump, so a hardware path goes straight to the reported config.
-        if (Phone.path(this)?.hardware == true) return encoder(null, c)
+        if (path?.hardware == true) return encoder(null, c)
         // The reported config can't be trusted for quality; the encoder's state can (~40 ms, so off the main thread).
         config = c
         readFor = d.address
@@ -485,6 +522,30 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         // report is the same, else the report alone; it's read again once playback stops (see fresh).
         if (audio.isMusicActive) return encoder(LastRead.get(this, d.address, c.reported()), c, cached = true)
         read()
+    }
+
+    private fun readNextDirect() {
+        if (directReading) return
+        val next = nextDirectRead ?: return
+        nextDirectRead = null
+        next()
+    }
+
+    /** One AudioFlinger dump at a time; a newer refresh replaces any waiting request. */
+    private fun readDirect(g: Int, c: BluetoothCodecConfig, path: Path?) {
+        if (Last.isLocking || !audio.isMusicActive) {
+            note(c, path)
+            return
+        }
+        directReading = true
+        Thread {
+            val hz = directHz()
+            runOnUiThread {
+                directReading = false
+                if (started && g == gen && !Last.isLocking) note(c, path, hz?.takeIf { audio.isMusicActive })
+                readNextDirect()
+            }
+        }.start()
     }
 
     /** One encoder read at a time; a show() meanwhile gets one more read when this one is back, for its state. */

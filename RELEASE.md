@@ -1,8 +1,16 @@
-<!-- 2.0 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 2.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
-Highlights per version, newest first, with 1.x condensed. 2.0 is the version distributed; the entries below it show how the app got there.
+Highlights per version, newest first, with 1.x condensed. 2.1 is the version distributed; the entries below it show how the app got there.
+
+## 2.1 - November 2026
+
+- **Past the mixer:** on RedMagic, while an app plays on a direct output to the headphones, the line under the format in **Current codec** tells of that stream instead of the mixer: `Direct output at 44.1 kHz, LDAC's own rate: no resample.`, or in orange, with LDAC at another rate, `Direct output at 44.1 kHz: LDAC at 48 kHz adds a resample.` It shows a moment after the music starts, from the Play/Pause button or anywhere else, and goes when it stops; a direct output whose player is paused doesn't count.
+- **Rows of choices:** Quality and Appearance are each one track, the chosen one a pill on it, which slides to the one you tap; a choice is no wider than three times its height.
+- **Appearance** has shorter names: **System**, **Light** and **Dark**.
+- **App settings** starts closed each time the app opens, rather than as it was left, and opens and closes as quickly as the pill slides.
+- **Easier to read:** the **Current codec** heading is as bright as the text below it, rather than dimmed.
 
 ## 2.0 - November 2026
 

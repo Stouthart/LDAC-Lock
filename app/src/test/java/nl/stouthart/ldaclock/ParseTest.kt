@@ -139,6 +139,69 @@ class ParseTest {
         ) // No rate given: unknown, not 0.
     }
 
+    private fun output(
+        hz: Int,
+        type: String = "DIRECT",
+        standby: String = "no",
+        device: String = "0x80 (AUDIO_DEVICE_OUT_BLUETOOTH_A2DP)",
+        active: Int = 1,
+    ) = arrayOf(
+        "Output thread 0x$hz, name AudioOut_F5, tid 5594, type ${if (type == "DIRECT") 1 else 0} ($type):",
+        "  Standby: $standby",
+        "  Sample rate: $hz Hz",
+        "  HAL format: 0x1 (AUDIO_FORMAT_PCM_16_BIT)",
+        "  Output devices: $device",
+        "  1 Tracks of which $active are active",
+    )
+
+    // The Astra's own lines, while an app plays 96 kHz past the 48 kHz mixer: the mixer's thread with a track that
+    // waits, lines of the phone's audio layer from the first column inside a thread's part, and what follows the last.
+    @Test
+    fun directRateFromTheAstra() {
+        fun flinger(standby: String, tracks: String) = dump(
+            "Output thread 0xb400007e8819d650, name AudioOut_1D, tid 2765, type 0 (MIXER):",
+            "  Standby: yes",
+            "  Sample rate: 48000 Hz",
+            "  Output devices: 0x80 (AUDIO_DEVICE_OUT_BLUETOOTH_A2DP)",
+            "Bluetooth latency modes are enabled:",
+            "HAL does support Bluetooth latency modes:",
+            "Supported latency modes: { FREE }",
+            "  1 Tracks of which 0 are active",
+            "Output thread 0xb400007c1c3e3840, name AudioOut_415, tid 1546, type 1 (DIRECT):",
+            "  I/O handle: 1045",
+            "  Standby: $standby",
+            "  Sample rate: 96000 Hz",
+            "  HAL format: 0x6 (AUDIO_FORMAT_PCM_24_BIT_PACKED)",
+            "  Output devices: 0x80 (AUDIO_DEVICE_OUT_BLUETOOTH_A2DP)",
+            "Bluetooth latency modes are enabled:",
+            "  $tracks",
+            "Patches:",
+            "  Standby: no",
+            "  3 Tracks of which 2 are active",
+        )
+        assertEquals(96000, parseDirectHz(flinger("no", "1 Tracks of which 1 are active"))) // The direct one's, not the mixer's.
+        assertNull(parseDirectHz(flinger("yes", "1 Tracks of which 0 are active"))) // Its app is paused.
+        assertNull(parseDirectHz(flinger("no", "0 Tracks"))) // What follows the last thread isn't its own.
+    }
+
+    @Test
+    fun directRateRequiresAnActiveA2dpThread() {
+        val inactive = output(48000, type = "MIXER") +
+            output(44100, device = "0x2 (AUDIO_DEVICE_OUT_SPEAKER)") +
+            output(96000, standby = "yes") + output(88200, active = 0)
+        assertEquals(44100, parseDirectHz(dump(*inactive, *output(44100))))
+        assertNull(parseDirectHz(dump(*inactive)))
+    }
+
+    @Test
+    fun directRateRejectsAmbiguousOrIncompleteDumps() {
+        assertNull(parseDirectHz(dump(*output(44100), *output(96000))))
+        assertNull(parseDirectHz(dump(*output(44100).dropLast(1).toTypedArray())))
+        assertNull(parseDirectHz(dump(*output(44100).dropLast(1).toTypedArray(), *output(48000, type = "MIXER"))))
+        assertNull(parseDirectHz(dump(*output(0))))
+        assertNull(parseDirectHz(dump(*output(44100), "*** SERVICE 'media.audio_flinger' DUMP TIMEOUT (2000ms) EXPIRED ***")))
+    }
+
     @Test
     fun rateFallsBackWithinItsFamily() {
         val all = setOf(44100, 48000, 88200, 96000)

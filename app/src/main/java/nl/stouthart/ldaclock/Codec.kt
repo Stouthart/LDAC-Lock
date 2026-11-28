@@ -149,6 +149,63 @@ fun parseMixerHz(r: BufferedReader): Int? {
     return null
 }
 
+/**
+ * The rate of the stream that plays to the headphones past the mixer now, on a direct output, or null when none does.
+ * From the audio_flinger dump, which playing music doesn't mind; without DUMP not even tried.
+ */
+fun Context.directHz() = if (dumpable()) dumpsys("media.audio_flinger") { parseDirectHz(it) } else null
+
+/** The tracks that play, from a thread's "  1 Tracks of which 1 are active" or "  0 Tracks"; null for another line. */
+private fun activeTracks(l: String): Int? {
+    if (!l.startsWith("  ") || l.substring(2).substringBefore(' ').toIntOrNull() == null) return null
+    val rest = l.substring(2).substringAfter(' ', "")
+    if (rest == "Tracks") return 0
+    if (!rest.startsWith("Tracks of which ") || !rest.endsWith(" are active")) return null
+    return rest.removePrefix("Tracks of which ").removeSuffix(" are active").toIntOrNull()
+}
+
+/**
+ * The rate of the one direct thread that plays to A2DP in an audio_flinger dump; null without one. A direct thread
+ * stays in the dump while its app is paused, so it counts only awake and with an active track; two such leave no one
+ * rate to tell, and a dump its timeout cut short tells nothing. A thread's part runs to the next thread's first line,
+ * not to the next line from the first column: the phone's own audio layer writes such lines inside it. Each fact
+ * counts as first told, as what follows the last thread isn't its own.
+ */
+fun parseDirectHz(r: BufferedReader): Int? {
+    var direct = false // Inside a direct thread's part
+    var awake: Boolean? = null
+    var a2dp: Boolean? = null
+    var active: Boolean? = null
+    var hz: Int? = null
+    var found: Int? = null
+    while (true) {
+        val l = r.readLine()
+        if (l == null || l.isNotEmpty() && !l[0].isWhitespace() && " thread 0x" in l) {
+            if (direct && awake == true && a2dp == true && active == true) {
+                if (found != null) return null // Two that play: no one rate to show.
+                found = hz ?: 0
+            }
+            if (l == null) break
+            direct = l.startsWith("Output thread ") && l.endsWith("(DIRECT):")
+            awake = null
+            a2dp = null
+            active = null
+            hz = null
+            continue
+        }
+        if ("DUMP TIMEOUT" in l) return null
+        if (!direct) continue
+        when {
+            l == "  Thread may be deadlocked" -> direct = false // What it tells may be old.
+            awake == null && l.startsWith("  Standby: ") -> awake = l == "  Standby: no"
+            hz == null && l.startsWith("  Sample rate: ") -> hz = l.substring(15).substringBefore(' ').toIntOrNull() ?: 0
+            a2dp == null && l.startsWith("  Output devices:") -> a2dp = "BLUETOOTH_A2DP" in l
+            active == null -> activeTracks(l)?.let { active = it > 0 }
+        }
+    }
+    return found?.takeIf { it > 0 }
+}
+
 /** Reads up to and including [line]; false if the output ends first. */
 private fun skipTo(r: BufferedReader, line: String): Boolean {
     while (true) if ((r.readLine() ?: return false) == line) return true
@@ -424,11 +481,12 @@ private fun <T> dumpsys(service: String, read: (BufferedReader) -> T?): T? {
         // -T: a service that hangs gives up after 2 s, not dumpsys's default 10 (the S25's whole dump takes ~0.35 s).
         ProcessBuilder("dumpsys", "-T", "2000", service).redirectErrorStream(true).start()
     } catch (e: Exception) {
+        Log.w(TAG, "dumpsys $service: no start", e)
         return null
     }
     return try {
-        read(p.inputStream.bufferedReader())
-    } catch (e: Exception) {
+        p.inputStream.bufferedReader().use(read)
+    } catch (e: Exception) { // Whatever a reader of a phone maker's text may throw: nothing is shown then.
         Log.w(TAG, "dumpsys $service", e)
         null
     } finally {

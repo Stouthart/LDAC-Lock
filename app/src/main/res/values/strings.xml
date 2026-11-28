@@ -51,9 +51,9 @@
     <string name="expanded">Expanded</string> <!-- The App settings card's state, for TalkBack. -->
     <string name="collapsed">Collapsed</string>
     <string name="appearance">Appearance</string>
-    <string name="system_default">System default</string>
-    <string name="light_mode">Light mode</string>
-    <string name="dark_mode">Dark mode</string>
+    <string name="system">System</string> <!-- Follows the device. -->
+    <string name="light">Light</string>
+    <string name="dark">Dark</string>
 
     <string name="copyright" translatable="false">LDAC Lock %1$s · Copyright © 2026 Stouthart</string>
     <string name="no_device">No headphones connected</string>
@@ -61,6 +61,9 @@
     <!-- RedMagic's mixer stays at one rate (48 kHz), as the README tells: what that means for what's heard. -->
     <string name="resampled_once">Music at %1$s is resampled once, to the mixer\'s %2$s.</string>
     <string name="resampled_ldac">The mixer runs at %1$s: LDAC at %2$s adds a resample.</string>
+    <!-- While an app plays past the mixer, on a direct output: that stream's rate against LDAC's. -->
+    <string name="direct_same">Direct output at %1$s, LDAC\'s own rate: no resample.</string>
+    <string name="direct_resampled">Direct output at %1$s: LDAC at %2$s adds a resample.</string>
     <string name="not_paired">Pair the headphones first</string>
     <string name="no_bluetooth">Allow Nearby devices</string>
 </resources>

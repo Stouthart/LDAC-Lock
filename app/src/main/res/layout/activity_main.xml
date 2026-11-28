@@ -70,7 +70,7 @@
                     android:letterSpacing="0.08"
                     android:text="@string/current_codec"
                     android:textAllCaps="true"
-                    android:textColor="@color/text2"
+                    android:textColor="@color/text"
                     android:textSize="13sp" />
 
                 <!-- The Play/Pause button sits in this row, so the specs line below has the full width. At its height
@@ -135,7 +135,7 @@
                     android:textColor="@color/text2"
                     android:textSize="15sp" />
 
-                <!-- RedMagic only: what its fixed mixer resamples, under the format it runs; a second resample in orange. -->
+                <!-- On the hardware path: the direct output rate, or what the fixed mixer would resample. -->
                 <TextView
                     android:id="@+id/note"
                     android:layout_width="wrap_content"
@@ -250,21 +250,20 @@
                 android:text="@string/quality" />
 
             <!-- HIGH and MID, labelled with their kbps at the chosen rate (909/606 or 990/660). -->
-            <LinearLayout
+            <nl.stouthart.ldaclock.Choices
+                android:id="@+id/quality"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="10dp"
-                android:orientation="horizontal">
+                android:layout_marginTop="10dp">
 
                 <TextView
                     android:id="@+id/quality_high"
-                    style="@style/Segment"
-                    android:layout_marginEnd="8dp" />
+                    style="@style/Segment" />
 
                 <TextView
                     android:id="@+id/quality_mid"
                     style="@style/Segment" />
-            </LinearLayout>
+            </nl.stouthart.ldaclock.Choices>
 
             <TextView
                 android:id="@+id/lock"
@@ -343,28 +342,24 @@
                     android:layout_marginTop="20dp"
                     android:text="@string/appearance" />
 
-                <LinearLayout
+                <nl.stouthart.ldaclock.Choices
+                    android:id="@+id/appearance"
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
-                    android:orientation="horizontal">
+                    android:layout_marginTop="10dp">
 
                     <TextView
-                        android:id="@+id/appearance_system"
                         style="@style/Segment"
-                        android:text="@string/system_default" />
+                        android:text="@string/system" />
 
                     <TextView
-                        android:id="@+id/appearance_light"
                         style="@style/Segment"
-                        android:layout_marginHorizontal="8dp"
-                        android:text="@string/light_mode" />
+                        android:text="@string/light" />
 
                     <TextView
-                        android:id="@+id/appearance_dark"
                         style="@style/Segment"
-                        android:text="@string/dark_mode" />
-                </LinearLayout>
+                        android:text="@string/dark" />
+                </nl.stouthart.ldaclock.Choices>
 
                 <!-- The version and copyright, last in App settings: 28dp below, as between settings, centred, in
                      grey. -->
