@@ -1,5 +1,8 @@
 package nl.stouthart.ldaclock
 
+import android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_192000
+import android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_44100
+import android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_96000
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -11,6 +14,10 @@ import java.io.StringReader
 /** The dump parsers, the rate fallback and the quality names, as the devices print and use them. */
 class ParseTest {
     private fun dump(vararg lines: String) = BufferedReader(StringReader(lines.joinToString("\n")))
+
+    private fun parseDirectHz(r: BufferedReader) = parseMusic(r, hardware = true, codecHz = 0)?.takeIf { it.direct }?.hz
+
+    private fun parseMixedHz(r: BufferedReader, codecHz: Int) = parseMusic(r, hardware = false, codecHz = codecHz)?.hz
 
     // The S25's block, as `dumpsys bluetooth_manager` prints it while LDAC plays.
     private val ldacHigh = arrayOf(
@@ -152,6 +159,8 @@ class ParseTest {
         "  HAL format: 0x1 (AUDIO_FORMAT_PCM_16_BIT)",
         "  Output devices: $device",
         "  1 Tracks of which $active are active",
+        "    Type Id Active Client(pid/uid) Session Port Id S Flags Format Chn mask SRate ST Usg CT",
+        row(hz, active = if (active > 0) "yes" else "no"),
     )
 
     // The Astra's own lines, while an app plays 96 kHz past the 48 kHz mixer: the mixer's thread with a track that
@@ -175,6 +184,8 @@ class ParseTest {
             "  Output devices: 0x80 (AUDIO_DEVICE_OUT_BLUETOOTH_A2DP)",
             "Bluetooth latency modes are enabled:",
             "  $tracks",
+            "    Type Id Active Client(pid/uid) Session Port Id S Flags Format Chn mask SRate ST Usg CT",
+            row(96000, active = if (tracks.endsWith("1 are active")) "yes" else "no"),
             "Patches:",
             "  Standby: no",
             "  3 Tracks of which 2 are active",
@@ -200,6 +211,111 @@ class ParseTest {
         assertNull(parseDirectHz(dump(*output(44100).dropLast(1).toTypedArray(), *output(48000, type = "MIXER"))))
         assertNull(parseDirectHz(dump(*output(0))))
         assertNull(parseDirectHz(dump(*output(44100), "*** SERVICE 'media.audio_flinger' DUMP TIMEOUT (2000ms) EXPIRED ***")))
+    }
+
+    // The S25's own lines, while an app plays 48 kHz with LDAC at 96 kHz: the mixer's thread to the headphones, with the
+    // track that plays and one that waits, and after the table what else the thread tells.
+    private fun mixer(hz: Int, vararg rows: String, standby: String = "no", device: String = "0x80 (AUDIO_DEVICE_OUT_BLUETOOTH_A2DP)") = arrayOf(
+        "Output thread 0xb400007c5200d4e0, name AudioOut_5A5, tid 6375, type 0 (MIXER):",
+        "  I/O handle: 1445",
+        "  Standby: $standby",
+        "  Sample rate: $hz Hz",
+        "  Output devices: $device",
+        "  ${rows.size} Tracks of which ${rows.count { " yes " in it }} are active",
+        "    Type     Id Active Client(pid/uid) Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT  G db  L dB  R dB",
+        *rows,
+        "  0 Effect Chains",
+        "  Local log:",
+        "                                                         Type     Id Active Client(pid/uid) Session Port Id S  Flags   Format Chn mask  SRate ST Usg CT",
+        "   11-29 09:35:02.118                                          990    yes   22283/  10375    8521    1470 A  0x000 00000006 00000003  44100  3   1  0",
+    )
+
+    private fun row(hz: Int, active: String = "yes", usage: String = "1", type: String = " ", state: String = "A") =
+        "       $type    995    $active   22283/  10375    8529    1475 $state  0x000 00000006 00000003  $hz  3   $usage  0     0     0     0"
+
+    @Test
+    fun musicRateThroughTheMixer() {
+        val waits = "            993     no    2002/   1041       0       0 I  0x000 00000005 00000003  96000 13   f  0  -inf     0     0"
+        assertEquals(48000, parseMixedHz(dump(*mixer(96000, row(48000), waits)), 96000))
+        assertEquals(44100, parseMixedHz(dump(*output(48000, type = "MIXER"), *mixer(44100, waits, row(44100))), 44100))
+        // A notification beside the music passes, also as a fast track of one sound, whose type is two marks; a game
+        // counts where no media plays; a track that is paused, or about to be, doesn't count as music.
+        assertEquals(48000, parseMixedHz(dump(*mixer(96000, row(44100, usage = "5"), row(48000))), 96000))
+        assertEquals(48000, parseMixedHz(dump(*mixer(96000, row(44100, usage = "5", type = "F3 S"), row(48000))), 96000))
+        assertEquals(48000, parseMixedHz(dump(*mixer(96000, row(44100, state = "P"), row(48000))), 96000))
+        assertNull(parseMixedHz(dump(*mixer(96000, row(44100, state = "p"), row(48000, usage = "5"))), 96000))
+        assertEquals(48000, parseMixedHz(dump(*mixer(96000, row(48000, usage = "e", type = "F"))), 96000))
+        assertEquals(44100, parseMixedHz(dump(*mixer(96000, row(48000, usage = "e"), row(44100))), 96000))
+    }
+
+    @Test
+    fun hardwareMusicUsesTheMeasuredMixerRateOnlyWithoutDirectPlayback() {
+        val playing = mixer(96000, row(44100))
+        val mixed = parseMusic(dump(*playing, *output(88200, active = 0)), hardware = true, codecHz = 48000)
+        assertEquals(44100, mixed?.hz)
+        assertEquals(96000, mixed?.mixerHz)
+        val direct = parseMusic(dump(*playing, *output(88200)), hardware = true, codecHz = 48000)
+        assertEquals(88200, direct?.hz)
+        assertTrue(direct?.direct == true)
+        assertNull(parseMusic(dump(*playing, *output(88200), *output(44100)), hardware = true, codecHz = 48000))
+        assertNull(parseMusic(dump(*playing, *output(0)), hardware = true, codecHz = 48000))
+        assertNull(parseMusic(dump(*playing, *output(44100).dropLast(1).toTypedArray()), hardware = true, codecHz = 48000))
+        assertNull(parseMusic(dump(*playing, *mixer(48000, row(48000))), hardware = true, codecHz = 48000))
+        assertNull(parseMusic(dump(*playing, "DUMP TIMEOUT"), hardware = true, codecHz = 48000))
+    }
+
+    @Test
+    fun aDirectTrackMustBeMusicThatIsntPaused() {
+        val mixed = mixer(48000, row(48000))
+        for (track in listOf(row(96000, state = "P"), row(96000, state = "p"), row(96000, usage = "5"))) {
+            val direct = output(96000).dropLast(1) + track
+            assertNull(parseMusic(dump(*direct.toTypedArray()), hardware = true, codecHz = 48000))
+            val music = parseMusic(dump(*mixed, *direct.toTypedArray()), hardware = true, codecHz = 48000)
+            assertEquals(48000, music?.hz)
+            assertEquals(48000, music?.mixerHz)
+        }
+        // A direct line names the output's rate, not its track's input rate.
+        val direct = output(96000).dropLast(1) + row(48000)
+        assertEquals(96000, parseDirectHz(dump(*direct.toTypedArray())))
+    }
+
+    @Test
+    fun anIncompleteDirectTableDoesntFallBackToTheMixer() {
+        val mixed = mixer(48000, row(48000))
+        for (direct in listOf(
+            output(96000).dropLast(1),
+            output(96000).map { if (it.contains("Tracks of which")) "  2 Tracks of which 2 are active" else it },
+        )) {
+            assertNull(parseMusic(dump(*mixed, *direct.toTypedArray()), hardware = true, codecHz = 48000))
+        }
+    }
+
+    @Test
+    fun musicRateRequiresOneRateOnTheCodecsOwnMixer() {
+        assertNull(parseMixedHz(dump(*mixer(96000, row(48000, active = "no"))), 96000)) // Nothing plays
+        assertNull(parseMixedHz(dump(*mixer(96000, row(44100, usage = "5"))), 96000)) // A notification alone
+        assertNull(parseMixedHz(dump(*mixer(96000, row(48000), row(44100))), 96000)) // Two rates
+        assertNull(parseMixedHz(dump(*mixer(48000, row(44100))), 96000)) // A mixer that doesn't follow the codec
+        assertNull(parseMixedHz(dump(*mixer(96000, row(48000), standby = "yes")), 96000))
+        assertNull(parseMixedHz(dump(*mixer(96000, row(48000), device = "0x2 (AUDIO_DEVICE_OUT_SPEAKER)")), 96000))
+        assertNull(parseMixedHz(dump(*mixer(96000, row(48000)), *mixer(96000, row(48000))), 96000)) // Two such threads
+        assertNull(parseMixedHz(dump(*output(48000)), 48000)) // A direct output isn't a mixer
+        assertNull(parseMixedHz(dump(*mixer(96000, row(48000)), "*** SERVICE 'media.audio_flinger' DUMP TIMEOUT (2000ms) EXPIRED ***"), 96000))
+        // A table that holds fewer playing tracks than the thread tells: cut short, or with a row that can't be read.
+        val full = mixer(96000, row(48000), row(44100, usage = "5"))
+        assertEquals(48000, parseMixedHz(dump(*full), 96000))
+        assertNull(parseMixedHz(dump(*full.filterNot { " 44100 " in it && " yes " in it && "09:35" !in it }.toTypedArray()), 96000))
+        assertNull(parseMixedHz(dump(*full.map { if (" 44100 " in it && "09:35" !in it) it.replace("44100", "?") else it }.toTypedArray()), 96000))
+        assertNull(parseMixedHz(dump(*mixer(96000, row(0), row(48000))), 96000)) // A playing track without a rate
+    }
+
+    @Test
+    fun sampleRateFollowsOnlyToARateTheHeadphonesTake() {
+        assertEquals(96000, matchRate(96000, SAMPLE_RATE_44100 or SAMPLE_RATE_96000))
+        assertEquals(44100, matchRate(44100, SAMPLE_RATE_44100)) // Also at LDAC's own rate: Sample rate may stand elsewhere
+        assertNull(matchRate(96000, SAMPLE_RATE_44100)) // Not offered: a lock would fall back
+        assertNull(matchRate(44100, 0)) // Nothing known of the headphones
+        assertNull(matchRate(192000, SAMPLE_RATE_192000)) // Not one of Sample rate's
     }
 
     @Test

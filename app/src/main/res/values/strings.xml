@@ -18,6 +18,7 @@
     <string name="lock_summary_hop">AAC → LDAC %1$s 24-bit · %2$s</string> <!-- %2$s: HIGH or MID, the encoder's names. -->
     <string name="lock_summary_direct">LDAC %1$s 24-bit · %2$s</string>
     <string name="sample_rate">Sample rate</string> <!-- BCC's "Sample Rate", in the app's sentence case. -->
+    <string name="sample_rate_recommended">Recommended sample rate</string>
     <string name="quality">Quality</string>
     <string name="lock_now">Lock now</string>
     <string name="play">Play</string> <!-- The music app's, by the key a headset's button sends. -->
@@ -58,12 +59,22 @@
     <string name="copyright" translatable="false">LDAC Lock %1$s · Copyright © 2026 Stouthart</string>
     <string name="no_device">No headphones connected</string>
     <string name="battery">%1$d%%</string> <!-- The headphones' battery, in the device line. -->
-    <!-- RedMagic's mixer stays at one rate (48 kHz), as the README tells: what that means for what's heard. -->
-    <string name="resampled_once">Music at %1$s is resampled once, to the mixer\'s %2$s.</string>
-    <string name="resampled_ldac">The mixer runs at %1$s: LDAC at %2$s adds a resample.</string>
-    <!-- While an app plays past the mixer, on a direct output: that stream's rate against LDAC's. -->
-    <string name="direct_same">Direct output at %1$s, LDAC\'s own rate: no resample.</string>
-    <string name="direct_resampled">Direct output at %1$s: LDAC at %2$s adds a resample.</string>
+    <!-- The line under the format: a rate or two beside LDAC's own right above it, and its colour says what they
+         mean together: green for no resample, the warning colour for one that Sample rate avoids, grey for one
+         nothing changes. -->
+    <!-- While an app plays past the mixer, on a direct output: that stream's rate. -->
+    <string name="direct_at">Direct %1$s</string>
+    <!-- While an app plays through the mixer: the rate of the audio it hands over. -->
+    <string name="audio_at">Audio %1$s</string>
+    <!-- RedMagic's mixer stays at one rate (48 kHz), as the README tells: LDAC at another, and music at another. -->
+    <string name="mixer_at">Mixer %1$s</string>
+    <string name="audio_mixer">Audio %1$s · mixer %2$s</string>
+    <!-- What the line's colour says, for TalkBack. -->
+    <string name="resample_none">No resampling</string>
+    <string name="resample_ldac">Resampled to LDAC\'s rate</string>
+    <string name="resample_mixer">Resampled by the mixer</string>
+    <string name="resample_both">Resampled by the mixer, then again for LDAC</string>
+    <string name="resample_if_mixed">If audio uses the mixer, it is resampled to LDAC\'s rate</string>
     <string name="not_paired">Pair the headphones first</string>
     <string name="no_bluetooth">Allow Nearby devices</string>
 </resources>

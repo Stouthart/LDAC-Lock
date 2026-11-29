@@ -1,8 +1,18 @@
-<!-- 2.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 2.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Release notes
 
-Highlights per version, newest first, with 1.x condensed. 2.1 is the version distributed; the entries below it show how the app got there.
+Highlights per version, newest first, with 1.x condensed. 2.2 is the version distributed; the entries below it show how the app got there.
+
+## 2.2 - November 2026
+
+- **The music's rate on Samsung:** with `DUMP`, while music plays, a line under the format in **Current codec** tells its rate against LDAC's, as RedMagic's line does for a direct output: `Audio 44.1 kHz`, in green at LDAC's own rate and in orange at another. Samsung's mixer runs at LDAC's rate, so music at another rate is resampled to it.
+- **RedMagic's mixer line by the music's real rate:** while music plays through the mixer, the line names the rate its app hands it over at, where it counted on 44.1 kHz: music at 48 kHz with LDAC at 48 kHz gets `Audio 48 kHz` in green.
+- **Shorter lines:** the line names a rate or two beside LDAC's own, right above it, and its color says the rest: `Direct 44.1 kHz`, `Audio 48 kHz`, `Mixer 48 kHz` or `Audio 44.1 kHz · mixer 48 kHz`, in green for no resample, in orange for one that Sample rate avoids, in grey for one nothing changes. TalkBack reads the same in words. A rate is only named when it was read: with nothing playing, RedMagic's line is the mixer's rate alone. They were sentences, such as `Direct output at 44.1 kHz: LDAC at 48 kHz adds a resample.`
+- **Sample rate as a row of choices:** the four rates are on one track with a pill that slides to the one you tap, as Quality's are, where there was a slider; when Sample rate follows the music, the pill slides there by itself.
+- **Sample rate follows the music:** while music plays on Samsung or on RedMagic's direct output, **Sample rate** moves to the music's rate by itself, ready for the next lock; through RedMagic's mixer it moves to the mixer's 48 kHz. Its label then reads **Recommended sample rate**, until you pick a rate yourself. It never locks by itself. Only to a rate the headphones take for LDAC, and only while the app is open: a rate you set by hand stays until the app reads the music again.
+- **The direct output's tracks:** a direct output counts only when its tracks confirm music that plays, not a paused track, a notification or a call. An incomplete table gives no rate rather than a guess from the mixer.
+- **Sturdier checks:** the screen and tile discard an encoder read overtaken by a Bluetooth change, before it can change the kept reading or the lock's status. Closing and reopening Quick Settings quickly no longer lets late Bluetooth replies start two encoder reads. A tile left open leaves **Locking…** after 30 seconds without a result and checks any earlier lock again.
 
 ## 2.1 - November 2026
 

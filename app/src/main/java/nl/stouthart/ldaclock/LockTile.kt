@@ -29,6 +29,7 @@ private val NAME_SHOWS_STATUS = Build.MANUFACTURER.equals("nubia", ignoreCase = 
 class LockTile : TileService(), BluetoothProfile.ServiceListener {
     private val adapter by lazy { getSystemService(BluetoothManager::class.java).adapter }
     private val refresh = Runnable { update() }
+    private val timeout = Runnable { update(); check() }
     private var t0 = 0L
     private var registered = false // Some vendors' panels may stop listening without having started.
 
@@ -37,6 +38,7 @@ class LockTile : TileService(), BluetoothProfile.ServiceListener {
     // MID, checked once their notices stopped.
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context, i: Intent) {
+            changes++
             // Bluetooth on or off: as it shows now, and once it's on, whether the lock still holds. While it was off,
             // check() ignored the headphones disconnecting, so the saved lock could show again for no headphones.
             if (i.action == BluetoothAdapter.ACTION_STATE_CHANGED) {
@@ -62,9 +64,11 @@ class LockTile : TileService(), BluetoothProfile.ServiceListener {
     }
     private val fresh = Runnable { if (!audio.isMusicActive) check() }
     private var checking = false // One check at a time: a pull-down and a notice don't both dump. Main thread only.
+    private var connecting = false // Waiting for its first proxy; any other reply is closed without a read.
     private var again = false // Asked for while one ran, too late for its read: one more once it's done. Main thread only.
     private var about = 0L // The lock a check is about, by when it was saved: one saved meanwhile isn't its to expire.
     private var checks = 0 // Counts the panel closing: a read still out after that is for no check any more.
+    private var changes = 0 // A Bluetooth notice invalidates a read at once, before the next check is due.
 
     override fun onStartListening() {
         Last.listeners += refresh
@@ -91,6 +95,7 @@ class LockTile : TileService(), BluetoothProfile.ServiceListener {
         }
         if (Last.isLocking || !Last.current(this) || !adapter.isEnabled) return
         checking = true
+        connecting = true
         about = Last.at(this)
         t0 = SystemClock.elapsedRealtimeNanos()
         if (!adapter.getProfileProxy(this, this, A2DP)) done()
@@ -99,6 +104,7 @@ class LockTile : TileService(), BluetoothProfile.ServiceListener {
     /** The check ended: one asked for meanwhile runs now. */
     private fun done() {
         checking = false
+        connecting = false
         if (again) {
             again = false
             check()
@@ -121,9 +127,11 @@ class LockTile : TileService(), BluetoothProfile.ServiceListener {
         }
         main.removeCallbacks(look)
         main.removeCallbacks(fresh)
+        main.removeCallbacks(timeout)
         Last.listeners -= refresh
         Last.notice = null
         checking = false // A proxy that never answered doesn't stop the next pull-down's check.
+        connecting = false
         again = false
         checks++
     }
@@ -131,6 +139,11 @@ class LockTile : TileService(), BluetoothProfile.ServiceListener {
     override fun onServiceConnected(profile: Int, proxy: BluetoothProfile) {
         val t1 = SystemClock.elapsedRealtimeNanos()
         val a2dp = proxy as BluetoothA2dp
+        if (!checking || !connecting) {
+            adapter.closeProfileProxy(A2DP, a2dp)
+            return
+        }
+        connecting = false
         val d = try {
             pairedHeadphones(a2dp)
         } catch (e: SecurityException) {
@@ -142,9 +155,9 @@ class LockTile : TileService(), BluetoothProfile.ServiceListener {
             null
         }
         adapter.closeProfileProxy(A2DP, a2dp)
-        if (!checking) return // A pull-down's proxy after onStopListening, or a second one: one check at a time.
         again = false // This read came after any notice so far: only one during the dump below needs another.
         val n = checks
+        val changed = changes
         val a = about // Its own: a later check sets the field anew.
         val hz = Last.hz(this)
         val q = Last.quality(this)
@@ -172,7 +185,7 @@ class LockTile : TileService(), BluetoothProfile.ServiceListener {
             mainExecutor.execute {
                 if (n != checks) return@execute // The panel closed meanwhile: the next pull-down checks anew.
                 // A notice during the dump may be newer than what it read: the check it asked for reads anew instead.
-                if (e == null || again) return@execute done()
+                if (e == null || again || changed != changes) return@execute done()
                 if (d != null && still(a)) LastRead.save(this, d.address, r, e) // Not over a newer lock's own read.
                 if (verdict(e, r, hz, q, false, true) == Verdict.NOT_LOCKED) expire(a)
                 done()
@@ -205,6 +218,7 @@ class LockTile : TileService(), BluetoothProfile.ServiceListener {
     }
 
     private fun update() {
+        main.removeCallbacks(timeout)
         val t = qsTile ?: return
         if (!adapter.isEnabled) {
             // Greyed out, and the system ignores taps; the saved lock state stays as it is.
@@ -216,6 +230,7 @@ class LockTile : TileService(), BluetoothProfile.ServiceListener {
             t.state = Tile.STATE_ACTIVE
             t.subtitle = getString(R.string.locking)
             t.name(R.string.locking)
+            if (registered) main.postDelayed(timeout, Last.lockLeft)
         } else {
             val ok = Last.current(this)
             t.state = if (ok) Tile.STATE_ACTIVE else Tile.STATE_INACTIVE

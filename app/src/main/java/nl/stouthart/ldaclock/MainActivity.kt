@@ -40,7 +40,6 @@ import android.view.KeyEvent
 import android.view.View
 import android.view.ViewGroup
 import android.widget.ImageView
-import android.widget.SeekBar
 import android.widget.TextView
 import java.util.Date
 
@@ -48,6 +47,8 @@ private const val LOW_BATTERY = 15 // % and below in orange, as Android warns ab
 private const val MEDIA_QUIET_MS = 300L // Playback notices come several to a change: one read, this long after the last.
 
 private const val SETTINGS_OPEN = "settings_open" // In the screen's saved state: the App settings card is open
+private const val ADVISED_DEVICE = "advised_device" // And the advice: the headphones it is for, and its rate
+private const val ADVISED_RATE = "advised_rate"
 
 private var View.shown: Boolean
     get() = visibility == View.VISIBLE
@@ -81,8 +82,9 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     private lateinit var state: TextView
     private lateinit var pair: TextView
     private lateinit var summary: TextView
-    private lateinit var rate: SeekBar
-    private lateinit var rateValue: TextView
+    private lateinit var rateLabel: TextView
+    private lateinit var rate: Choices
+    private lateinit var rates: Array<TextView>
     private lateinit var qualities: Array<TextView>
     private lateinit var quality: Choices
     private lateinit var lock: TextView
@@ -98,6 +100,12 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     private var directReading = false // A read of the direct output is out, one at a time.
     private var nextDirectRead: (() -> Unit)? = null // The one that waits behind it: the newest alone.
     private var displayedDirectCodecHz: Int? = null // The LDAC rate the direct line on screen was told against.
+    private var ldacRates = 0 // The rates the headphones take for LDAC, as the codec's bits; read with the codec.
+    private var touched = 0 // Counts the times a Sample rate was chosen by hand: see follow().
+    private var headphones: String? = null // The active headphones' address, once this screen has looked; else null.
+    // The rate the music that plays asked for, and the headphones it was read for: where Sample rate stands at it,
+    // for those headphones, its label says so (showRateLabel). None once a rate is chosen by hand: see follow().
+    private var advice: Pair<String, Int>? = null
 
     // Live while visible: Bluetooth on/off, headphones (dis)connecting, the active headset changing, the codec changing;
     // a battery change only redraws the device line, with no look at the codec.
@@ -106,6 +114,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
             when (i.action) {
                 BluetoothAdapter.ACTION_STATE_CHANGED -> connect()
                 ACTION_CODEC_CONFIG_CHANGED -> {
+                    stale()
                     main.removeCallbacks(look)
                     main.postDelayed(look, CODEC_QUIET_MS)
                 }
@@ -125,6 +134,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     // Any app's playback starting, pausing or stopping, while visible: the play button follows, once it settled.
     private val playback = object : AudioManager.AudioPlaybackCallback() {
         override fun onPlaybackConfigChanged(configs: MutableList<AudioPlaybackConfiguration>) {
+            stale()
             main.removeCallbacks(media)
             main.postDelayed(media, MEDIA_QUIET_MS)
             main.removeCallbacks(fresh)
@@ -134,10 +144,10 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     private val media = Runnable { if (started) session() }
 
     // Playback started, stopped or changed: a look again. With nothing playing it reads the encoder, as a dump then
-    // can't make the audio skip; with music it asks only whether that plays past the mixer. Later than the button:
-    // music takes a moment to go quiet.
+    // can't make the audio skip; with music it asks only at what rate that plays, past the mixer or through it. Later
+    // than the button: music takes a moment to go quiet.
     private val fresh = Runnable {
-        if (started && !Last.isLocking && (!audio.isMusicActive || dumpable() && Phone.path(this)?.hardware == true)) {
+        if (started && !Last.isLocking && (!audio.isMusicActive || dumpable() && Phone.path(this) != null)) {
             show(again = true)
         }
     }
@@ -151,6 +161,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         super.onCreate(b)
         uprightOnPhone()
         setContentView(R.layout.activity_main)
+        advice = b?.getString(ADVISED_DEVICE)?.let { it to b.getInt(ADVISED_RATE) }
         name = findViewById(R.id.name)
         meta = findViewById(R.id.meta)
         panel = findViewById(R.id.panel)
@@ -175,8 +186,9 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         state = findViewById(R.id.state)
         pair = findViewById(R.id.pair)
         summary = findViewById(R.id.summary)
+        rateLabel = findViewById(R.id.rate_label)
         rate = findViewById(R.id.rate)
-        rateValue = findViewById(R.id.rate_value)
+        rates = Array(rate.childCount) { rate.getChildAt(it) as TextView }
         quality = findViewById(R.id.quality)
         qualities = arrayOf(findViewById(R.id.quality_high), findViewById(R.id.quality_mid))
         lock = findViewById(R.id.lock)
@@ -189,18 +201,18 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
             Last.locking()
             startForegroundService(Intent(this, LockService::class.java))
         }
-        // Saved at once; the next lock, from here or the tile, aims at it. Never a lock by itself.
-        rate.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(s: SeekBar, p: Int, user: Boolean) {
-                if (!user) return // showLast() set it.
-                Rate.set(this@MainActivity, Rate.HZ[p])
+        // Saved at once; the next lock, from here or the tile, aims at it. Never a lock by itself. It follows the
+        // music that plays (follow), and stays where it is put until music is read again.
+        for ((i, v) in rates.withIndex()) {
+            v.text = khz(Rate.HZ[i])
+            v.setOnClickListener {
+                touched++
+                advice = null
+                Rate.set(this, Rate.HZ[i])
                 showLast()
             }
-
-            override fun onStartTrackingTouch(s: SeekBar) = Unit
-
-            override fun onStopTrackingTouch(s: SeekBar) = Unit
-        })
+        }
+        fit(rates)
         for ((i, v) in qualities.withIndex()) v.setOnClickListener { // The same: saved, never a lock.
             Quality.set(this, Quality.ALL[i])
             showLast()
@@ -273,7 +285,11 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
             // The pill slides first: a new mode has Android rebuild the screen, which would cut the slide short.
             row.choose(i, slide = true) { Appearance.set(this, i) }
         }
-        // The labels at one size: the largest, from 14 sp down to 11, at which the longest fits its third of the row.
+        fit(choices)
+    }
+
+    /** A row's labels at one size: the largest, from 14 sp down to 11, at which the longest fits its share of the row. */
+    private fun fit(choices: Array<TextView>) {
         choices[0].addOnLayoutChangeListener { v, l, _, r, _, ol, _, or, _ ->
             if (r - l == or - ol) return@addOnLayoutChangeListener // Only on a new width.
             val t = v as TextView
@@ -292,6 +308,10 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     override fun onSaveInstanceState(out: Bundle) {
         super.onSaveInstanceState(out)
         out.putBoolean(SETTINGS_OPEN, findViewById<View>(R.id.settings_body).shown)
+        advice?.let { (device, hz) ->
+            out.putString(ADVISED_DEVICE, device)
+            out.putInt(ADVISED_RATE, hz)
+        }
     }
 
     override fun onStart() {
@@ -315,6 +335,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
 
     override fun onStop() {
         started = false
+        headphones = null
         gen++
         nextDirectRead = null
         unregisterReceiver(receiver)
@@ -359,8 +380,10 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
 
     override fun onServiceDisconnected(profile: Int) {
         a2dp = null
+        headphones = null
         gen++
         nextDirectRead = null
+        showRateLabel()
     }
 
 
@@ -380,10 +403,9 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
 
     private fun showLast() {
         val p = Phone.path(this)
-        val hz = Rate.target(this, p) // Until the slider is moved, the phone's own, known after the first lock.
-        rate.progress = Rate.HZ.indexOf(hz).coerceAtLeast(0)
-        rateValue.text = khz(hz)
-        rate.stateDescription = rateValue.text // TalkBack says "48 kHz", not "33 percent".
+        val hz = Rate.target(this, p) // Until one is chosen, the phone's own, known after the first lock.
+        rate.choose(Rate.HZ.indexOf(hz).coerceAtLeast(0), slide = true) // A slide only where the choice is a new one
+        showRateLabel()
         val q = Quality.target(this)
         for ((i, v) in qualities.withIndex()) v.text = getString(R.string.kbps, Quality.kbps(Quality.ALL[i], hz))
         quality.choose(Quality.ALL.indexOf(q), slide = true) // A slide only where the choice is a new one
@@ -410,6 +432,17 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         }
     }
 
+    /**
+     * Sample rate's label, named as what it is: the app's advice where the music put it there, for the headphones in
+     * use, else the rate chosen. The text alone: the pills aren't drawn again.
+     */
+    private fun showRateLabel() {
+        val a = advice
+        val recommended = a != null && a.first == headphones && a.second == Rate.HZ.getOrNull(rate.chosen)
+        val title = getText(if (recommended) R.string.sample_rate_recommended else R.string.sample_rate)
+        if (rateLabel.text != title) rateLabel.text = title
+    }
+
     /** The device line: the headphones' kind in blue, then their battery as they report it, in orange when low. */
     private fun line(d: BluetoothDevice) {
         val kind = getString(d.kind())
@@ -426,29 +459,89 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     }
 
     /**
-     * Under the format, on RedMagic alone, whose mixer was measured at 48 kHz ([path] keeps no other measured rate):
-     * music at 44.1 kHz is resampled once, to that, in grey, as nothing changes it; LDAC at another rate adds a resample,
-     * in orange, as Sample rate avoids it. Not counted: the music's own rate isn't known. In software (Samsung) the mixer
-     * follows the codec: none. While a stream plays past the mixer, on a direct output at [direct] Hz, the line tells of
-     * that stream instead, whose rate is known: at LDAC's own it isn't resampled on the way, in green, as good news
-     * is; at another it is, once, in orange, as Sample rate avoids that too.
+     * Under the format: a rate or two beside LDAC's own, which the panel has right above, and a colour that says
+     * what they mean together: green for no resample, the warning colour for one that Sample rate avoids, grey for
+     * one nothing changes. TalkBack, which has no colour, is told the same in words (the line's state).
+     * While audio plays, the line goes by what was read ([music]). On a direct output, past the mixer: its rate, in
+     * green at LDAC's own and in the warning colour at another. Through a mixer that runs at LDAC's rate (software,
+     * Samsung): the audio's rate, the same way. Through a mixer of its own rate (hardware, RedMagic): the audio's
+     * rate and, where it differs, the mixer's, which resamples it whatever is set, in grey; LDAC at another rate than
+     * the mixer's adds a resample, in the warning colour. With nothing known of what plays ([music] null), on RedMagic
+     * alone, whose mixer was measured at 48 kHz ([path] keeps no other measured rate): the mixer's rate, in the
+     * warning colour while LDAC is at another, and no guess at the audio's. Sample rate follows ([follow]).
      */
-    private fun note(c: BluetoothCodecConfig, path: Path?, direct: Int? = null) {
+    private fun note(c: BluetoothCodecConfig, path: Path?, music: Music? = null) {
         displayedDirectCodecHz = null
-        if (c.isLdac && c.hz > 0 && direct != null) {
-            displayedDirectCodecHz = c.hz
-            val same = direct == c.hz
-            note.text = if (same) getString(R.string.direct_same, khz(direct)) else getString(R.string.direct_resampled, khz(direct), khz(c.hz))
-            note.setTextColor(getColor(if (same) R.color.success else R.color.warning))
-            note.shown = true
+        if (!c.isLdac || c.hz <= 0) {
+            note.shown = false
             return
         }
-        note.shown = c.isLdac && c.hz > 0 && path?.hardware == true && path.hz == 48000
-        if (!note.shown) return
-        val once = c.hz == 48000
-        note.text = if (once) getString(R.string.resampled_once, khz(44100), khz(48000))
-        else getString(R.string.resampled_ldac, khz(48000), khz(c.hz))
-        note.setTextColor(getColor(if (once) R.color.text2 else R.color.warning))
+        if (music == null) {
+            val knownMixer = path?.hardware == true && path.hz == 48000
+            note.shown = knownMixer
+            if (knownMixer) {
+                val mismatch = c.hz != path.hz
+                note.text = getString(R.string.mixer_at, khz(path.hz))
+                note.setTextColor(getColor(if (mismatch) R.color.warning else R.color.text2))
+                note.stateDescription = if (mismatch) getString(R.string.resample_if_mixed) else null
+            }
+            return
+        }
+
+        displayedDirectCodecHz = c.hz
+        val hz = music.hz
+        val mixer = music.mixerHz
+        val fixedMixer = path?.hardware == true && mixer != null
+        val unavoidable = fixedMixer && hz != mixer
+        val avoidable = c.hz != (if (fixedMixer) mixer else hz)
+        note.text = when {
+            mixer == null -> getString(R.string.direct_at, khz(hz))
+            fixedMixer && hz != mixer -> getString(R.string.audio_mixer, khz(hz), khz(mixer))
+            else -> getString(R.string.audio_at, khz(hz))
+        }
+        note.setTextColor(getColor(when {
+            avoidable -> R.color.warning
+            unavoidable -> R.color.text2
+            else -> R.color.success
+        }))
+        note.stateDescription = getString(when {
+            avoidable && unavoidable -> R.string.resample_both
+            avoidable -> R.string.resample_ldac
+            unavoidable -> R.string.resample_mixer
+            else -> R.string.resample_none
+        })
+        note.shown = true
+    }
+
+    /**
+     * Sample rate follows the music that plays: it moves to [hz] by itself, as if that rate were tapped, where the
+     * headphones take LDAC at that rate, so the next lock leaves no resample, or none that Sample rate could avoid.
+     * [hz] is the music's rate, or through a mixer of its own rate that mixer's. Also while LDAC is at that rate
+     * already: Sample rate may stand elsewhere from music before. Never a lock by itself. Not for a reading begun
+     * before a rate was last chosen by hand ([since], of [touched]): the hand's choice
+     * stands until music is read again. The rate it names is the one advised, and Sample rate's label says so, also
+     * where Sample rate stood there already, until a rate is chosen by hand or music names none.
+     */
+    private fun follow(hz: Int, path: Path?, since: Int) {
+        if (since != touched) return
+        val device = headphones ?: return
+        val to = matchRate(hz, ldacRates)
+        advice = to?.let { device to it }
+        if (to != null && to != Rate.target(this, path)) {
+            Rate.set(this, to)
+            showLast()
+        } else {
+            showRateLabel()
+        }
+    }
+
+    /**
+     * What plays, or the codec, changed: the note's line stays until it is read again, and a read still out, of what
+     * played before, counts for nothing, so Sample rate never follows music that has ended.
+     */
+    private fun stale() {
+        gen++
+        nextDirectRead = null
     }
 
     /** Bluetooth off, no headphones, or no permission: only the message in the device card. */
@@ -456,6 +549,9 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         gen++ // A read still out would show a codec under this message.
         nextDirectRead = null
         config = null // Nor may a second read queued behind it.
+        headphones = null
+        advice = null
+        showRateLabel()
         name.setText(message)
         // Nothing to lock, as with Bluetooth off, in the warning colour; a request (Allow Nearby devices) stays plain.
         name.setTextColor(getColor(if (message == R.string.no_bluetooth) R.color.text else R.color.warning))
@@ -481,6 +577,11 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         if (locking) main.postDelayed(refresh, Last.lockLeft)
         if (checkSelfPermission(BLUETOOTH_CONNECT) != PERMISSION_GRANTED) return empty(R.string.no_bluetooth)
         val d = activeHeadphones(a) ?: return empty(R.string.no_device)
+        if (headphones != d.address) {
+            headphones = d.address
+            if (advice?.first != headphones) advice = null
+            showRateLabel()
+        }
 
         name.text = d.name ?: d.address
         name.setTextColor(getColor(R.color.text))
@@ -494,20 +595,29 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         if (!again) state.shown = false
         if (!paired) return
 
-        val c = a.codecStatus(d)?.codecConfig ?: run {
+        val status = a.codecStatus(d)
+        val c = status?.codecConfig ?: run {
             note.shown = false
             return
+        }
+        val caps = status.codecsSelectableCapabilities.orEmpty()
+        ldacRates = caps.firstOrNull { it.isLdac }?.sampleRate ?: 0
+        if (caps.isNotEmpty() && advice?.let { matchRate(it.second, ldacRates) == null } == true) {
+            advice = null
+            showRateLabel()
         }
         codec.text = c.codecLabel
         hiRes.shown = c.isLdac
         if (!again || !c.isLdac) spec.text = specText(c.hz, c.bits, c.mode) // On LDAC, encoder() sets it.
         val path = Phone.path(this)
-        val direct = started && !locking && c.isLdac && c.hz > 0 && path?.hardware == true && dumpable() && audio.isMusicActive
+        // Past the mixer on a hardware path, through it on a software one: either way the music's rate can be read.
+        val direct = started && !locking && c.isLdac && c.hz > 0 && path != null && dumpable() && audio.isMusicActive
         // Keep the last direct result while refreshing, but not against a different codec rate.
         if (!again || !direct || displayedDirectCodecHz != c.hz) note(c, path)
         if (direct) {
             val g = gen
-            nextDirectRead = { readDirect(g, c, path) }
+            val t = touched
+            nextDirectRead = { readDirect(g, c, path, t) }
             readNextDirect()
         }
         if (!c.isLdac) return state(R.drawable.ic_warning, R.color.warning, getString(R.string.not_locked)) // Codec is in the panel.
@@ -532,17 +642,23 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     }
 
     /** One AudioFlinger dump at a time; a newer refresh replaces any waiting request. */
-    private fun readDirect(g: Int, c: BluetoothCodecConfig, path: Path?) {
+    private fun readDirect(g: Int, c: BluetoothCodecConfig, path: Path?, t: Int) {
         if (Last.isLocking || !audio.isMusicActive) {
             note(c, path)
             return
         }
         directReading = true
         Thread {
-            val hz = directHz()
+            val hardware = path?.hardware == true
+            val read = music(hardware, c.hz)
             runOnUiThread {
                 directReading = false
-                if (started && g == gen && !Last.isLocking) note(c, path, hz?.takeIf { audio.isMusicActive })
+                if (started && g == gen && !Last.isLocking) {
+                    val music = read?.takeIf { audio.isMusicActive }
+                    note(c, path, music)
+                    // Through a hardware path's mixer, the rate that adds no resample is the mixer's, not the music's.
+                    if (music != null) follow(if (hardware) music.mixerHz ?: music.hz else music.hz, path, t)
+                }
                 readNextDirect()
             }
         }.start()

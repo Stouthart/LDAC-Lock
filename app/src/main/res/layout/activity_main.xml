@@ -135,7 +135,7 @@
                     android:textColor="@color/text2"
                     android:textSize="15sp" />
 
-                <!-- On the hardware path: the direct output rate, or what the fixed mixer would resample. -->
+                <!-- What is resampled on the way: by a fixed mixer, or the music that plays against LDAC's rate. -->
                 <TextView
                     android:id="@+id/note"
                     android:layout_width="wrap_content"
@@ -198,51 +198,28 @@
                 </LinearLayout>
             </LinearLayout>
 
+            <!-- "Recommended sample rate" while it stands where the music that plays put it: MainActivity. -->
             <TextView
+                android:id="@+id/rate_label"
                 style="@style/Label"
                 android:layout_marginTop="20dp"
                 android:text="@string/sample_rate" />
 
-            <!-- A 40dp icon slot, the slider, the value at the end. -11dp at the start: the bars, drawn 3dp into their
-                 box, start on the label's line. The box reaches 11dp above and below the bars and the slider, so -1dp
-                 at the top and -11dp at the foot count the margins from what shows: 10dp from the label, as Quality's
-                 segments are, and 20dp to what follows. -->
-            <LinearLayout
+            <!-- 44.1, 48, 88.2 and 96 kHz, named by MainActivity: one track with a pill, as Quality below. -->
+            <nl.stouthart.ldaclock.Choices
+                android:id="@+id/rate"
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginTop="-1dp"
-                android:layout_marginBottom="-11dp"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:layout_marginTop="10dp">
 
-                <ImageView
-                    android:layout_width="40dp"
-                    android:layout_height="40dp"
-                    android:layout_marginStart="-11dp"
-                    android:importantForAccessibility="no"
-                    android:padding="8dp"
-                    android:src="@drawable/ic_bars" />
+                <TextView style="@style/Segment" />
 
-                <!-- 0..3 for 44.1, 48, 88.2 and 96 kHz. -->
-                <SeekBar
-                    android:id="@+id/rate"
-                    android:layout_width="0dp"
-                    android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:contentDescription="@string/sample_rate"
-                    android:max="3"
-                    android:progressBackgroundTint="@color/text2"
-                    android:progressTint="@color/accent"
-                    android:thumbTint="@color/accent" />
+                <TextView style="@style/Segment" />
 
-                <TextView
-                    android:id="@+id/rate_value"
-                    android:layout_width="72dp"
-                    android:layout_height="wrap_content"
-                    android:gravity="end"
-                    android:textColor="@color/text2"
-                    android:textSize="15sp" />
-            </LinearLayout>
+                <TextView style="@style/Segment" />
+
+                <TextView style="@style/Segment" />
+            </nl.stouthart.ldaclock.Choices>
 
             <TextView
                 style="@style/Label"

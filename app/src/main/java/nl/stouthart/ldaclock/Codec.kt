@@ -150,10 +150,119 @@ fun parseMixerHz(r: BufferedReader): Int? {
 }
 
 /**
- * The rate of the stream that plays to the headphones past the mixer now, on a direct output, or null when none does.
- * From the audio_flinger dump, which playing music doesn't mind; without DUMP not even tried.
+ * Audio that plays to the headphones now: the rate its app hands it over at, and the rate of the mixer it goes
+ * through, as read; no mixer for a stream on a direct output, which goes past it.
  */
-fun Context.directHz() = if (dumpable()) dumpsys("media.audio_flinger") { parseDirectHz(it) } else null
+class Music(val hz: Int, val mixerHz: Int? = null) {
+    val direct get() = mixerHz == null
+}
+
+/**
+ * The audio that plays to the headphones now, or null when none does, or none that can be told for sure. From one
+ * audio_flinger dump, read as it comes, which playing music doesn't mind; without DUMP not even tried.
+ */
+fun Context.music(hardware: Boolean, codecHz: Int): Music? =
+    if (dumpable()) dumpsys("media.audio_flinger") { parseMusic(it, hardware, codecHz) } else null
+
+/**
+ * What plays to A2DP in an audio_flinger dump. On a [hardware] path a stream on a direct output comes first: the one
+ * direct thread that is awake with a track that plays (a direct thread stays in the dump while its app is paused).
+ * One that can't be told for sure, as two that play, or one without a rate, gives nothing at all, rather than the
+ * mixer's audio in its place: Sample rate follows what this gives. Without a direct stream, the audio on the one
+ * mixer thread that plays to A2DP: at whatever rate that mixer runs on a hardware path, which is read with it, and
+ * only at [codecHz], LDAC's rate, on a software path, where the mixer follows the codec. Its tracks that play count
+ * by what they are, as Android sorts sound: media first, then a game, then an app that names no usage; not a
+ * notification, a ringtone or a call, nor a track that is paused, which Android may list as playing for a moment
+ * more. Nothing with two such threads, with tracks of one kind at different rates, with a table that doesn't hold
+ * as many playing tracks as the thread tells, or from a dump its timeout cut short. A thread's part runs to the next
+ * thread's first line, not to the next line from the first column: the phone's own audio layer writes such lines
+ * inside it. Each fact counts as first told, as what follows the last thread isn't its own.
+ */
+fun parseMusic(r: BufferedReader, hardware: Boolean, codecHz: Int): Music? {
+    var direct = false
+    var mixer = false // Inside a mixer thread's part
+    var awake: Boolean? = null
+    var a2dp: Boolean? = null
+    var hz: Int? = null
+    var told: Int? = null // The tracks that play, as the thread tells above its table; -1 where it lists some apart
+    var seen = 0 // Those found in the table
+    var rows: Boolean? = null // In the tracks' table; false once it ended, or with no track to find in it
+    var live = true // Not for a thread that may be deadlocked: what it tells may be old
+    var media = 0 // The rate of the media tracks that play: 0 for none, -1 for more than one rate
+    var game = 0
+    var plain = 0
+    var directHz: Int? = null
+    var mixed: Music? = null
+    var mixedUnclear = false
+    while (true) {
+        val l = r.readLine()
+        if (l == null || l.isNotEmpty() && !l[0].isWhitespace() && " thread 0x" in l) {
+            val music = if (media != 0) media else if (game != 0) game else plain
+            if (a2dp == true && direct && awake != false && told != 0) {
+                if (!live || awake != true || seen != told || music < 0) return null
+                if (music > 0) {
+                    if (directHz != null || hz == null || hz <= 0) return null
+                    directHz = hz
+                }
+            }
+            if (a2dp == true && live && mixer && awake == true && (hardware || hz == codecHz)) {
+                if (seen != told || music < 0) mixedUnclear = true
+                else if (music > 0) {
+                    if (mixed != null || hz == null || hz <= 0) mixedUnclear = true
+                    else mixed = Music(music, hz)
+                }
+            }
+            if (l == null) break
+            val output = l.startsWith("Output thread ")
+            direct = hardware && output && l.endsWith("(DIRECT):")
+            mixer = output && l.endsWith("(MIXER):")
+            live = true
+            awake = null
+            a2dp = null
+            hz = null
+            told = null
+            seen = 0
+            rows = null
+            media = 0
+            game = 0
+            plain = 0
+            continue
+        }
+        if ("DUMP TIMEOUT" in l) return null
+        if (!direct && !mixer) continue
+        when {
+            l == "  Thread may be deadlocked" -> live = false
+            awake == null && l.startsWith("  Standby: ") -> awake = l == "  Standby: no"
+            hz == null && l.startsWith("  Sample rate: ") -> hz = l.substring(15).substringBefore(' ').toIntOrNull() ?: 0
+            a2dp == null && l.startsWith("  Output devices:") -> a2dp = "BLUETOOTH_A2DP" in l
+            l == "  The following tracks are in the active list but not in the track list" -> told = -1
+            told == null -> told = activeTracks(l)
+            rows == null -> rows = told > 0 && l.trimStart().startsWith("Type ") // The table's header, right below.
+            rows == true -> {
+                val t = l.trim().split(' ').filter { it.isNotEmpty() }
+                // "[type] id yes|no pid/ uid session port state 0xflags format mask rate stream usage ...": a type
+                // is one mark or two, as "F3 S" for a fast track of one sound; the state is the one before the flags,
+                // the rate the third after them, the usage (hexadecimal) the fifth.
+                val active = t.indexOfFirst { it == "yes" || it == "no" }
+                val flags = t.indexOfFirst { it.startsWith("0x") }
+                val rate = t.getOrNull(flags + 3)?.toIntOrNull()
+                val usage = t.getOrNull(flags + 5)?.toIntOrNull(16)
+                if (active !in 1..3 || t[active - 1].toIntOrNull() == null || flags <= active || rate == null || usage == null) {
+                    rows = false // The table's end: what follows, as the thread's log of earlier tracks, isn't its rows.
+                } else if (t[active] == "yes") {
+                    seen++
+                    val paused = t[flags - 1] == "P" || t[flags - 1] == "p" // Paused, or about to be: not music now.
+                    if (!paused) when (usage) {
+                        1 -> media = if (rate > 0 && (media == 0 || media == rate)) rate else -1
+                        14 -> game = if (rate > 0 && (game == 0 || game == rate)) rate else -1
+                        0 -> plain = if (rate > 0 && (plain == 0 || plain == rate)) rate else -1
+                    }
+                }
+            }
+        }
+    }
+    return directHz?.let { Music(it) } ?: mixed.takeUnless { mixedUnclear }
+}
 
 /** The tracks that play, from a thread's "  1 Tracks of which 1 are active" or "  0 Tracks"; null for another line. */
 private fun activeTracks(l: String): Int? {
@@ -162,48 +271,6 @@ private fun activeTracks(l: String): Int? {
     if (rest == "Tracks") return 0
     if (!rest.startsWith("Tracks of which ") || !rest.endsWith(" are active")) return null
     return rest.removePrefix("Tracks of which ").removeSuffix(" are active").toIntOrNull()
-}
-
-/**
- * The rate of the one direct thread that plays to A2DP in an audio_flinger dump; null without one. A direct thread
- * stays in the dump while its app is paused, so it counts only awake and with an active track; two such leave no one
- * rate to tell, and a dump its timeout cut short tells nothing. A thread's part runs to the next thread's first line,
- * not to the next line from the first column: the phone's own audio layer writes such lines inside it. Each fact
- * counts as first told, as what follows the last thread isn't its own.
- */
-fun parseDirectHz(r: BufferedReader): Int? {
-    var direct = false // Inside a direct thread's part
-    var awake: Boolean? = null
-    var a2dp: Boolean? = null
-    var active: Boolean? = null
-    var hz: Int? = null
-    var found: Int? = null
-    while (true) {
-        val l = r.readLine()
-        if (l == null || l.isNotEmpty() && !l[0].isWhitespace() && " thread 0x" in l) {
-            if (direct && awake == true && a2dp == true && active == true) {
-                if (found != null) return null // Two that play: no one rate to show.
-                found = hz ?: 0
-            }
-            if (l == null) break
-            direct = l.startsWith("Output thread ") && l.endsWith("(DIRECT):")
-            awake = null
-            a2dp = null
-            active = null
-            hz = null
-            continue
-        }
-        if ("DUMP TIMEOUT" in l) return null
-        if (!direct) continue
-        when {
-            l == "  Thread may be deadlocked" -> direct = false // What it tells may be old.
-            awake == null && l.startsWith("  Standby: ") -> awake = l == "  Standby: no"
-            hz == null && l.startsWith("  Sample rate: ") -> hz = l.substring(15).substringBefore(' ').toIntOrNull() ?: 0
-            a2dp == null && l.startsWith("  Output devices:") -> a2dp = "BLUETOOTH_A2DP" in l
-            active == null -> activeTracks(l)?.let { active = it > 0 }
-        }
-    }
-    return found?.takeIf { it > 0 }
 }
 
 /** Reads up to and including [line]; false if the output ends first. */
@@ -220,6 +287,15 @@ private fun rateBit(hz: Int) = when (hz) {
     96000 -> SAMPLE_RATE_96000
     else -> SAMPLE_RATE_44100
 }
+
+/**
+ * The rate Sample rate follows music to that plays at [music] Hz, on a direct output or through a mixer that follows
+ * the codec: the music's own, where it is one of Sample rate's and one the headphones take for LDAC ([mask], the rates
+ * they offer, as the codec's bits), so that a lock aiming there ends there. Also where LDAC is at that rate already:
+ * Sample rate may stand elsewhere, as after music at another rate, and the next lock would then bring a resample.
+ * Null for none.
+ */
+fun matchRate(music: Int, mask: Int): Int? = music.takeIf { it in Rate.HZ && (mask and rateBit(it)) != 0 }
 
 /**
  * The rate a lock aims at: [want], else the first of its fallbacks that [offered] says the headphones take — within

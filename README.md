@@ -1,12 +1,12 @@
-<!-- 2.1 - Copyright (C) 2026 Stouthart. All rights reserved. -->
+<!-- 2.2 - Copyright (C) 2026 Stouthart. All rights reserved. -->
 
 # Lock Bluetooth LDAC at its highest quality
 
-A small Android app that sets your headphones' **LDAC** connection to its highest quality with one tap, from a Quick Settings tile or the app itself. Android starts every LDAC connection at adaptive quality, which lowers the bitrate whenever the connection gets busy, and on Samsung phones a plain change of the quality setting doesn't even reach the encoder. LDAC Lock makes the change stick, then checks what the encoder actually runs. Where the connection can't hold the top quality, it locks a lower fixed one instead. No internet access, no ads, no account, no background service, and nothing beyond Android itself: the app is 101 KB.
+A small Android app that sets your headphones' **LDAC** connection to its highest quality with one tap, from a Quick Settings tile or the app itself. Android starts every LDAC connection at adaptive quality, which lowers the bitrate whenever the connection gets busy, and on Samsung phones a plain change of the quality setting doesn't even reach the encoder. LDAC Lock makes the change stick, then checks what the encoder actually runs. Where the connection can't hold the top quality, it locks a lower fixed one instead. No internet access, no ads, no account, no background service, and nothing beyond Android itself: the app is 106 KB.
 
-<p align="center"><img src="docs/screenshot-s25.jpg" width="360" alt="LDAC Lock on a Galaxy S25 Edge, in dark mode: Noble FoKus Prestige Encore, a headset at 90%; Current codec, LDAC with the Hi-Res badge, 44.1 kHz 24-bit · Stereo · 909 kbps; Locked · HIGH quality in green; the Lock section, with Sample rate at 44.1 kHz, Quality at 909 kbps, Lock now and the last lock, which took 164 ms; and App settings, closed"></p>
+<p align="center"><img src="docs/screenshot-s25.jpg" width="360" alt="LDAC Lock on a Galaxy S25 Edge, in light mode: Noble FoKus Amadeus, a headset at 100%; Current codec, LDAC with the Hi-Res badge and the Pause button, 44.1 kHz 24-bit · Stereo · 909 kbps, and under it in green Audio 44.1 kHz; Locked · HIGH quality in green; the Lock section, with Sample rate's four choices and the pill on 44.1 kHz, Quality's two with the pill on 909 kbps, Lock now and the last lock, which took 283 ms; and App settings, open, its choices below the screen's edge"></p>
 
-This is **version 2.1**. The [release notes](RELEASE.md) list what each version changed.
+This is **version 2.2**. The [release notes](RELEASE.md) list what each version changed.
 
 ## What it sets
 
@@ -32,10 +32,10 @@ Developed and tested on a **Samsung Galaxy S25 Edge** (One UI 9, Android 17) and
 
 ## Installation
 
-Download `LDAC-Lock-2.1.apk` from the [latest release] and open it on the phone; Android asks to allow installing apps from that source first. Or install it from a computer with the phone connected over USB or wireless debugging:
+Download `LDAC-Lock-2.2.apk` from the [latest release] and open it on the phone; Android asks to allow installing apps from that source first. Or install it from a computer with the phone connected over USB or wireless debugging:
 
 ```bash
-adb install LDAC-Lock-2.1.apk
+adb install LDAC-Lock-2.2.apk
 ```
 
 Then grant the one permission an app can't ask for itself:
@@ -106,11 +106,17 @@ RedMagic's round tiles don't show a second line, so there the tile's name carrie
 
 At the top, the headphones' name and kind, and their battery when they report it to the phone, such as **Headset · 80%**, in orange from 15% down.
 
-On RedMagic, a line under the format in **Current codec** tells what its mixer, fixed at 48 kHz, resamples: `Music at 44.1 kHz is resampled once, to the mixer's 48 kHz.`, or with another Sample rate, in orange, as setting 48 kHz avoids it, `The mixer runs at 48 kHz: LDAC at 44.1 kHz adds a resample.` While an app plays past the mixer, on a direct output to the headphones, the line tells of that stream instead: `Direct output at 44.1 kHz, LDAC's own rate: no resample.`, or in orange, with LDAC at another rate, `Direct output at 44.1 kHz: LDAC at 48 kHz adds a resample.` It shows a moment after the music starts, and goes when it stops; a direct output whose player is paused doesn't count. The line compares the output's rate with LDAC's: what a player did to the music before handing it to Android, it can't tell. On Samsung the mixer follows the codec, so there's no such line.
+A line under the format in **Current codec** names a rate or two beside LDAC's own, right above it, and its color says what they mean together: green for no resample, orange for one that **Sample rate** avoids, grey for one nothing changes. TalkBack reads the same in words.
+
+On RedMagic the mixer runs at 48 kHz, whatever LDAC's rate. While music plays through it, the line names the rate its app hands it over at, and the mixer's where the two differ: `Audio 44.1 kHz · mixer 48 kHz` in grey with LDAC at 48 kHz, as the mixer resamples that music once whatever is set, and in orange with LDAC at another rate, which adds a second resample that setting 48 kHz avoids. Music at 48 kHz gets `Audio 48 kHz`, in green with LDAC at 48 kHz. With nothing playing the line is `Mixer 48 kHz` alone, in orange while LDAC is at another rate: it doesn't guess at a rate it hasn't read. While an app plays past the mixer, on a direct output to the headphones, the line tells of that stream instead: `Direct 44.1 kHz`, in green with LDAC at that rate, in orange with LDAC at another. What plays shows a moment after the music starts; when it stops, the line is the mixer's rate alone again. A direct output whose player is paused doesn't count. The line compares the output's rate with LDAC's: what a player did to the music before handing it to Android, it can't tell.
+
+On Samsung the mixer follows the codec, so with `DUMP` the line tells of the music that plays through it, at the rate its app hands it to Android: `Audio 44.1 kHz`, in green with LDAC at that rate, in orange with LDAC at another, as the mixer then resamples the music to LDAC's rate. That is the app's rate, which isn't always the track's: an app that plays everything at 44.1 kHz shows 44.1 kHz. A notification or a call beside the music doesn't count. With nothing playing there is no line on Samsung.
+
+**Sample rate** follows the music this line tells of. On a direct output or through Samsung's mixer it moves to the music's rate by itself, where the headphones take LDAC at that rate, so the next lock leaves no resample. Through RedMagic's mixer it moves to the mixer's 48 kHz, the one rate that adds no resample there. Its label then reads **Recommended sample rate**, also where the pill stood at that rate already, and keeps reading so over a pause, ready for **Lock now**. It reads **Sample rate** again once you pick a rate yourself, other headphones take over, or music plays at a rate the headphones don't take. It never locks by itself.
 
 In the **Current codec** panel, a round **Play/Pause** button shows while a music app plays or waits, such as Spotify paused. It sends the key a headset's button sends, so it pauses before a lock where one needs that, and plays on after. It changes at a tap, and checks again once the music app had a moment to follow. With `DUMP` it follows the app that gets the keys; without, it shows **Pause** only while something plays, as **Play** might start an app nobody meant.
 
-Above **Lock now**, **Sample rate** and **Quality** set what the next lock aims at; Quality's two choices show their bitrate at the chosen rate, such as `909 kbps` and `606 kbps`, on one track with a pill that slides to the one you tap. Changing either never locks by itself. While a lock runs, from here or the tile, the button says **Locking…**. Below, the last lock shows its time and how long it took, or in orange why it failed, or that playback needs pausing first.
+Above **Lock now**, **Sample rate** and **Quality** set what the next lock aims at, each as a row of choices on one track, with a pill that slides to the one you tap: Sample rate's four rates, and Quality's two, which show their bitrate at the chosen rate, such as `909 kbps` and `606 kbps`. Sample rate also follows the music that plays, as told above, its pill sliding there by itself, and stays where you put it until the app reads the music again, when what plays changes or the next time it opens. Changing either never locks by itself. While a lock runs, from here or the tile, the button says **Locking…**. Below, the last lock shows its time and how long it took, or in orange why it failed, or that playback needs pausing first.
 
 **App settings** opens with a tap anywhere on it and closes with a tap on its title; it starts closed each time the app opens. When it opens, all of it scrolls into view. In it, **Appearance** sets the app's look: **System** follows the phone, **Light** and **Dark** set it for LDAC Lock alone. Its last line is the app's version and copyright.
 
@@ -122,7 +128,7 @@ Above **Lock now**, **Sample rate** and **Quality** set what the next lock aims 
 | Companion device pairing               | Android lets an app change the headphones' codec only after you pair the app with them                                                                                                                                                               |
 | Foreground service (`connectedDevice`) | Keeps a lock running when the Quick Settings panel closes. It shows no notification, as the app doesn't ask to show one.                                                                                                                             |
 | Starting from the background as a companion app | Lets the tile start that service                                                                                                                                                                                                             |
-| `DUMP`, granted over adb               | Reads the encoder's real state from `dumpsys bluetooth_manager`, and detects a hardware encoder, the mixer's rate and a stream that plays past the mixer; and from `dumpsys media_session` whether the music app plays or waits, for the Play/Pause button. Without it, LDAC Lock can't verify the quality or tell which encoder the phone has, so to be safe it changes nothing during playback. |
+| `DUMP`, granted over adb               | Reads the encoder's real state from `dumpsys bluetooth_manager`, and detects a hardware encoder, the mixer's rate and the rate of the music that plays, past the mixer or through it; and from `dumpsys media_session` whether the music app plays or waits, for the Play/Pause button. Without it, LDAC Lock can't verify the quality or tell which encoder the phone has, so to be safe it changes nothing during playback. |
 
 No internet permission: nothing can leave the phone.
 
@@ -134,7 +140,7 @@ No internet permission: nothing can leave the phone.
 - While music plays, LDAC Lock doesn't read the encoder: on Samsung that read makes the audio skip. While the codec Android reports is the same, the screen shows the encoder as last read, with the time, and the tile goes by it. Otherwise the report alone tells: **Not locked** after a reconnect, else **Not verified · checked when playback stops**, and the tile stays as it is. Both read it again once playback stops. Right after a lock it's still read, as the lock restarts the stream anyway.
 - Nothing runs in the background: LDAC Lock only works when you tap, and listens to Bluetooth only while its screen or Quick Settings is open. It starts in about 140 ms.
 - The screen stays upright on a phone; on a tablet, from 600dp wide, it turns.
-- Colours mean the same throughout: blue is what's chosen or on; green good news, such as a lock that holds and the **Hi-Res** badge; orange a problem, such as **Not locked**, a failed lock, Bluetooth off or no headphones connected.
+- Colours mean the same throughout: blue is what's chosen or on; green good news, such as a lock that holds and the **Hi-Res** badge; orange, or red in light mode, a problem, such as **Not locked**, a failed lock, Bluetooth off or no headphones connected.
 - Build output goes to `build.nosync` folders, which iCloud Drive doesn't sync.
 
 ### Device quirks
