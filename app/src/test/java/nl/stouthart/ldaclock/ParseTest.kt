@@ -107,11 +107,37 @@ class ParseTest {
     }
 
     @Test
+    fun withNoMusicAppToAskTheCallerSaysWhetherItPlays() {
+        // Right after a restart no app takes the keys.
+        val none = arrayOf("  Media button session is null", "  Sessions Stack - have 0 sessions:")
+        assertEquals(false, parsePlaying(dump(*none), idle = false))
+        assertEquals(true, parsePlaying(dump(*none), idle = true))
+        // A read that failed stays unknown.
+        assertNull(parsePlaying(dump("*** SERVICE 'media_session' DUMP TIMEOUT (2000ms) EXPIRED ***"), idle = false))
+        assertNull(parsePlaying(dump("Global priority session is null"), idle = false))
+    }
+
+    @Test
     fun softwareOrHardware() {
         assertEquals(true, parseSoftware(dump(*ldacHigh)))
         // The Astra's dump: feature flags, the adapter's A2DP status, and no LDAC block.
         val astra = arrayOf("\t[■]: a2dp_cleanup_on_remove_device", "\t[ ]: a2dp_version14", "  A2dpOffloadEnabled: true", "  A2DP")
         assertEquals(false, parseSoftware(dump(*astra)))
+        // The Legion Tab's: offloaded too, with an LDAC block that has the codec's settings and no encoder lines.
+        val legion = arrayOf(
+            "  A2dpOffloadEnabled: true",
+            "A2DP LDAC State:",
+            "  Priority: 1000000",
+            "  Config: Rate=44100 Bits=32 Mode=STEREO",
+            "  Selectable: Rate=44100|48000|88200|96000 Bits=32 Mode=STEREO",
+            "  Local capability: Rate=44100|48000|88200|96000 Bits=32 Mode=STEREO",
+            "",
+            "A2DP APTX-ADAPTIVE State:",
+        )
+        assertEquals(false, parseSoftware(dump(*legion)))
+        assertNull(parseLdac(dump(*legion)))
+        // Another codec's quality line after that block isn't LDAC's.
+        assertEquals(false, parseSoftware(dump(*legion, "  LDAC quality mode : HIGH")))
         // No offload, and no LDAC block yet: software that hasn't started its encoder, not hardware.
         assertNull(parseSoftware(dump("\t[■]: a2dp_cleanup_on_remove_device", "  A2dpOffloadEnabled: false", "  A2DP")))
         // A field that only ends in the name isn't the adapter's status line.

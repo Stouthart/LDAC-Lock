@@ -11,6 +11,7 @@ import android.bluetooth.BluetoothProfile
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.media.AudioManager
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
@@ -21,8 +22,8 @@ private const val CHANNEL = "lock"
 private const val PROXY_TIMEOUT_MS = 5000L
 
 /**
- * Runs one hop in the foreground, so Android can't freeze the app halfway once the
- * Quick Settings panel closes. Started by the tile and the Lock button.
+ * Runs one hop in the foreground, so Android can't freeze the app halfway once it's left.
+ * Started by the Lock button.
  */
 class LockService : Service(), BluetoothProfile.ServiceListener {
     private val adapter by lazy { getSystemService(BluetoothManager::class.java).adapter }
@@ -34,7 +35,7 @@ class LockService : Service(), BluetoothProfile.ServiceListener {
     private val watchdog = Runnable {
         if (!ran) {
             ran = true
-            Last.save(this, false, getString(R.string.bluetooth_timeout), getString(R.string.failed))
+            Last.save(this, false, getString(R.string.bluetooth_timeout))
             stopSelf()
         }
     }
@@ -52,7 +53,7 @@ class LockService : Service(), BluetoothProfile.ServiceListener {
             startForeground(1, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE)
         } catch (e: Exception) { // Refused, e.g. Nearby devices revoked and no pairing.
             Log.w(TAG, "startForeground", e)
-            Last.save(this, false, e.message ?: getString(R.string.failed), getString(R.string.failed))
+            Last.save(this, false, e.message ?: getString(R.string.failed))
             stopSelf()
             return START_NOT_STICKY
         }
@@ -61,7 +62,7 @@ class LockService : Service(), BluetoothProfile.ServiceListener {
             // With Bluetooth off the proxy never connects, which would leave this service running for good.
             if (!adapter.isEnabled || !adapter.getProfileProxy(this, this, BluetoothProfile.A2DP)) {
                 ran = true
-                Last.save(this, false, getString(R.string.bluetooth_off), getString(R.string.failed))
+                Last.save(this, false, getString(R.string.bluetooth_off))
                 stopSelf()
             } else {
                 main.postDelayed(watchdog, PROXY_TIMEOUT_MS)
@@ -97,13 +98,13 @@ class LockService : Service(), BluetoothProfile.ServiceListener {
         var q = Last.quality(this)
         try {
             if (checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) != PackageManager.PERMISSION_GRANTED) {
-                Last.save(this, false, getString(R.string.no_bluetooth), getString(R.string.failed))
+                Last.save(this, false, getString(R.string.no_bluetooth))
                 return
             }
             val device = activeHeadphones(a2dp)
             if (device == null || !isPaired(device)) {
                 val why = getString(if (device == null) R.string.no_device else R.string.not_paired)
-                Last.save(this, false, why, getString(R.string.failed))
+                Last.save(this, false, why)
                 return
             }
             val t0 = SystemClock.elapsedRealtimeNanos()
@@ -119,14 +120,21 @@ class LockService : Service(), BluetoothProfile.ServiceListener {
             // Unknown (no DUMP) could be a hardware phone, where a change during playback means silence. Asked before
             // the hop, and again right before its first change (Hop). Not between a detour's steps: one stopped halfway
             // would leave AAC on.
-            if (path?.hardware != false && a2dp.isA2dpPlaying(device)) {
+            // Awake for a few seconds after a pause too: a tap right after one waits for the stream to sleep. With no
+            // music app to ask, as right after a restart, it plays only if Android says so: else the wait goes on.
+            val audio = getSystemService(AudioManager::class.java)
+            if (path?.hardware != false && a2dp.isA2dpPlaying(device) && !waitForSleep(
+                    { a2dp.isA2dpPlaying(device) }, { mediaPlaying(it, idle = audio.isMusicActive) },
+                    SystemClock::elapsedRealtime, Thread::sleep,
+                )
+            ) {
                 Last.notice(this, getString(R.string.pause_first))
                 return
             }
             val want = Quality.target(this)
             val plan = plan(status, path, Rate.target(this, path), want)
             if (plan == null) { // Nothing is changed: a detour that can't end on LDAC would leave a worse codec.
-                Last.save(this, false, getString(R.string.no_ldac), getString(R.string.failed))
+                Last.save(this, false, getString(R.string.no_ldac))
                 return
             }
             hz = plan.hz
@@ -143,23 +151,26 @@ class LockService : Service(), BluetoothProfile.ServiceListener {
             )
             // Still the headphones it locked: after a switch meanwhile, the dump's one encoder is another pair's.
             if (activeHeadphones(a2dp) != device) {
-                return Last.save(this, false, getString(R.string.switched_text), getString(R.string.failed), took, plan.hz, q)
+                return Last.save(this, false, getString(R.string.switched_text), took, plan.hz, q)
             }
             val c = a2dp.codecStatus(device)?.codecConfig
-            if (e != null) LastRead.save(this, device.address, c.reported(), e) // For while music plays: see LastRead.
-            when (verdict(e, c.reported(), plan.hz, q, hardware, dumpable())) {
-                Verdict.LOCKED -> Last.save(this, true, e.toString(), getString(R.string.kbps, e?.kbps ?: 0), took, plan.hz, q)
+            val r = c.reported(ldacBits(status))
+            if (e != null) LastRead.save(this, device.address, r, e) // For while music plays: see LastRead.
+            // No path yet, as on the Legion Tab after a restart, which starts on aptX Adaptive: LDAC is current now.
+            if (path == null && e == null && r?.ldac == true) path = detectPath()?.also { Phone.save(this, it) }
+            when (verdict(e, r, plan.hz, q, path?.hardware == true, dumpable())) {
+                Verdict.LOCKED -> Last.save(this, true, e.toString(), took, plan.hz, q)
                 // The Astra: its report is all there is, and faithful there.
-                Verdict.REPORTED -> Last.save(this, true, c?.label().orEmpty(), getString(R.string.locked), took, plan.hz, q)
+                Verdict.REPORTED -> Last.save(this, true, c?.label().orEmpty(), took, plan.hz, q)
                 Verdict.NOT_LOCKED -> Last.save(
-                    this, false, e?.toString() ?: c?.label().orEmpty(), e?.quality ?: getString(R.string.failed), took, plan.hz, q,
+                    this, false, e?.toString() ?: c?.label().orEmpty(), took, plan.hz, q,
                 )
                 // A software encoder with DUMP granted should be in the dump: without it, the quality is unknown.
                 Verdict.UNVERIFIED -> Last.save(
-                    this, false, getString(R.string.unverified_text), getString(R.string.unverified), took, plan.hz, q,
+                    this, false, getString(R.string.unverified_text), took, plan.hz, q,
                 )
                 Verdict.NO_DUMP -> Last.save(
-                    this, false, getString(R.string.no_dump_text), getString(R.string.unverified), took, plan.hz, q,
+                    this, false, getString(R.string.no_dump_text), took, plan.hz, q,
                 )
             }
         } catch (e: PlaybackStarted) {
@@ -167,10 +178,10 @@ class LockService : Service(), BluetoothProfile.ServiceListener {
             Last.notice(this, getString(R.string.pause_first))
         } catch (e: SecurityException) {
             Log.w(TAG, "Lock", e)
-            Last.save(this, false, getString(R.string.not_paired), getString(R.string.failed), 0, hz, q)
+            Last.save(this, false, getString(R.string.not_paired), 0, hz, q)
         } catch (e: Exception) {
             Log.w(TAG, "Lock", e)
-            Last.save(this, false, e.message ?: getString(R.string.failed), getString(R.string.failed), 0, hz, q)
+            Last.save(this, false, e.message ?: getString(R.string.failed), 0, hz, q)
         }
     }
 }

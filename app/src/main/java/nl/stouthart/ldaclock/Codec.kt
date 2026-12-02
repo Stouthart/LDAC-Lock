@@ -30,6 +30,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
+import android.os.Build
 import android.os.SystemClock
 import android.util.Log
 import java.io.BufferedReader
@@ -48,10 +49,11 @@ const val ACTION_BATTERY_LEVEL_CHANGED = "android.bluetooth.device.action.BATTER
 // A codec change comes as a burst of notices (a reconnect sends a dozen within 0.3 s): one look, this long after the
 // last. On Samsung a look includes the encoder dump, which works inside the Bluetooth process, so never more often.
 const val CODEC_QUIET_MS = 500L
-// After the last playback notice, the screen and the tile read the encoder again if nothing plays by then: music takes
-// a moment to go quiet.
+// After the last playback notice, the screen reads the encoder again if nothing plays by then: music takes a moment
+// to go quiet.
 const val FRESH_MS = 1500L
 private const val STEP_TIMEOUT_MS = 5000L
+private const val DUMP_TIMEOUT_MS = 2000L
 private const val QUALITY_WAIT_MS = 2000L // The hardware path takes a quality-only change a moment later.
 private const val QUALITY_POLL_MS = 100L
 
@@ -90,7 +92,7 @@ private fun config(type: Int, rate: Int, bits: Int, quality: Long): BluetoothCod
 
 /**
  * How this phone encodes LDAC. Software (the Bluetooth stack: S25, Fold) needs the AAC hop and its mixer
- * follows the codec. Hardware (the audio DSP: Astra) goes silent on any codec change while a stream runs
+ * follows the codec. Hardware (the audio DSP: Astra, Legion Tab) goes silent on any codec change while a stream runs
  * (the HAL can't reconfigure the offload path live), so it's changed only while paused; its mixer may be
  * fixed at 48 kHz.
  */
@@ -112,16 +114,18 @@ fun Context.detectPath(): Path? {
 }
 
 /**
- * From a Bluetooth dump: true for software LDAC, which leaves an "A2DP LDAC State" block; false for hardware, which
- * leaves none. Null when the dump can't tell: it timed out, or ended without the adapter's A2DP status line, which
- * both the S25 and the Astra print ("A2dpOffloadEnabled: true"). Any "a2dp" won't do: the feature flags at the top
- * of every dump have it.
+ * From a Bluetooth dump: true for software LDAC, whose "A2DP LDAC State" block tells the encoder's quality mode; false
+ * for hardware, which leaves no block (the Astra) or one with the codec's settings alone (the Legion Tab). Null when
+ * the dump can't tell: it timed out, or ended without the adapter's A2DP status line, which the S25 and the Astra both
+ * print ("A2dpOffloadEnabled: true"). Any "a2dp" won't do: the feature flags at the top of every dump have it.
  */
 fun parseSoftware(r: BufferedReader): Boolean? {
     var a2dp = false
+    var ldac = false // Inside the LDAC block
     while (true) {
         val l = r.readLine() ?: break
-        if (l == "A2DP LDAC State:") return true
+        if (ldac && l.startsWith("  LDAC quality mode")) return true
+        ldac = l == "A2DP LDAC State:" || ldac && l.startsWith(" ")
         if ("DUMP TIMEOUT" in l) return null // dumpsys's own note when the service didn't finish.
         if (!a2dp && l.trim() == "A2dpOffloadEnabled: true") a2dp = true // "false": no offload, so no evidence of it.
     }
@@ -314,17 +318,26 @@ fun pickRate(want: Int, offered: (Int) -> Boolean): Int {
 /** The detour's rate: the lowest its codec offers on these headphones, 44.1 kHz where offered; 0 for none. */
 fun detourRate(mask: Int) = Integer.lowestOneBit(mask)
 
+/** The bit depths [s] offers for LDAC, as the codec's bits; 0 where unread. */
+fun ldacBits(s: BluetoothCodecStatus?) = s?.codecsSelectableCapabilities.orEmpty().firstOrNull { it.isLdac }?.bitsPerSample ?: 0
+
+/** The bit depth a lock ends on, from those [offered]: 24, or 32 where 32 is offered and 24 isn't (the Legion Tab). */
+fun lockDepth(offered: Int) =
+    if (offered and BITS_PER_SAMPLE_24 == 0 && offered and BITS_PER_SAMPLE_32 != 0) 32 else 24
+
 /**
  * Builds the steps to LDAC at [want] Hz and quality [q] from the phone's path and what the headphones can select.
- * Software or unknown: AAC → 32-bit → 24-bit. Hardware: one LDAC change. Null for headphones that don't offer LDAC,
- * or whose codecs can't be read: a detour via AAC or SBC would then leave them there, worse off than before.
+ * Software or unknown: AAC → 32-bit → 24-bit, or AAC → 32-bit where that's the depth ([lockDepth]). Hardware: one LDAC
+ * change. Null for headphones that don't offer LDAC, or whose codecs can't be read: a detour via AAC or SBC would then
+ * leave them there, worse off than before.
  */
 fun plan(s: BluetoothCodecStatus?, path: Path?, want: Int, q: Long): Plan? {
     val caps = s?.codecsSelectableCapabilities.orEmpty()
     val ldac = caps.firstOrNull { it.isLdac } ?: return null
     val hz = pickRate(want) { (ldac.sampleRate and rateBit(it)) != 0 }
     val rate = rateBit(hz)
-    if (path?.hardware == true) return Plan(listOf(config(SOURCE_CODEC_TYPE_LDAC, rate, BITS_PER_SAMPLE_24, q)), hz)
+    val depth = if (lockDepth(ldac.bitsPerSample) == 32) BITS_PER_SAMPLE_32 else BITS_PER_SAMPLE_24
+    if (path?.hardware == true) return Plan(listOf(config(SOURCE_CODEC_TYPE_LDAC, rate, depth, q)), hz)
     // A different codec forces a fresh stream; SBC is the fallback all headphones have. At a rate the headphones offer
     // for it: at another, the step waits for a rate that never comes, and the lock ends on that codec. Neither offered:
     // no detour, rather than one that can't finish.
@@ -334,10 +347,10 @@ fun plan(s: BluetoothCodecStatus?, path: Path?, want: Int, q: Long): Plan? {
     val steps = ArrayList<BluetoothCodecConfig>(3)
     steps += config(via.codecType, viaRate, BITS_PER_SAMPLE_16, 0)
     // The 32 → 24-bit change makes the S25's stack pass the quality on; skipped where 32-bit isn't offered.
-    if ((ldac.bitsPerSample and BITS_PER_SAMPLE_32) != 0) {
+    if (depth != BITS_PER_SAMPLE_32 && (ldac.bitsPerSample and BITS_PER_SAMPLE_32) != 0) {
         steps += config(SOURCE_CODEC_TYPE_LDAC, rate, BITS_PER_SAMPLE_32, q)
     }
-    steps += config(SOURCE_CODEC_TYPE_LDAC, rate, BITS_PER_SAMPLE_24, q)
+    steps += config(SOURCE_CODEC_TYPE_LDAC, rate, depth, q)
     return Plan(steps, hz)
 }
 
@@ -377,9 +390,6 @@ fun Context.activeHeadphones(a2dp: BluetoothA2dp): BluetoothDevice? {
 fun Context.isPaired(d: BluetoothDevice) = getSystemService(CompanionDeviceManager::class.java).myAssociations
     .any { it.deviceMacAddress?.toString().equals(d.address, ignoreCase = true) }
 
-/** The active headphones, if this app is paired with them. */
-fun Context.pairedHeadphones(a2dp: BluetoothA2dp) = activeHeadphones(a2dp)?.takeIf { isPaired(it) }
-
 /** A sample rate as every screen shows it: "44.1 kHz", "96 kHz", "22.05 kHz", exact and without trailing zeros. */
 fun khz(hz: Int) = if (hz % 1000 == 0) "${hz / 1000} kHz" else "${hz / 1000.0} kHz"
 
@@ -396,7 +406,9 @@ val BluetoothCodecConfig.codecLabel
         SOURCE_CODEC_TYPE_APTX -> "aptX"
         SOURCE_CODEC_TYPE_APTX_HD -> "aptX HD"
         SOURCE_CODEC_TYPE_LDAC -> "LDAC"
-        else -> "Codec $codecType"
+        // A maker's own number, as 7 for aptX Adaptive on the Legion Tab: Android's name for it, from Android 15.
+        else -> (if (Build.VERSION.SDK_INT >= 35) extendedCodecType?.codecName?.takeIf { it.isNotBlank() } else null)
+            ?: "Codec $codecType"
     }
 
 val BluetoothCodecConfig.hz
@@ -422,13 +434,18 @@ val BluetoothCodecConfig.mode get() = if (channelMode == BluetoothCodecConfig.CH
 
 fun BluetoothCodecConfig.label() = "$codecLabel · ${specText(hz, bits, mode)}"
 
-/** What the stack reports of the codec, for [verdict]: plain values, so it's tested off the phone. */
-class Reported(val ldac: Boolean, val hz: Int, val bits: Int, val quality: Long)
+/**
+ * What the stack reports of the codec, for [verdict]: plain values, so it's tested off the phone. [depth]: the bit
+ * depth a lock ends on here ([lockDepth]).
+ */
+class Reported(val ldac: Boolean, val hz: Int, val bits: Int, val quality: Long, val depth: Int = 24)
 
-fun BluetoothCodecConfig?.reported() = this?.let { Reported(isLdac, hz, bits, codecSpecific1) }
+/** [offered]: the bit depths offered for LDAC, as [ldacBits] reads them. */
+fun BluetoothCodecConfig?.reported(offered: Int) =
+    this?.let { Reported(isLdac, hz, bits, codecSpecific1, lockDepth(offered)) }
 
 /**
- * A lock's state as the service, the screen and the tile all tell it: [verdict]'s answer. Plain numbers, as Quality's:
+ * A lock's state as the service and the screen both tell it: [verdict]'s answer. Plain numbers, as Quality's:
  * an enum's `when` costs a class in every file that asks.
  */
 object Verdict {
@@ -446,9 +463,9 @@ object Verdict {
  */
 fun verdict(e: Encoder?, r: Reported?, hz: Int, q: Long, hardware: Boolean, dump: Boolean): Int = when {
     r == null || !r.ldac -> Verdict.NOT_LOCKED
-    hardware -> if (r.hz == hz && r.bits == 24 && r.quality == q) Verdict.REPORTED else Verdict.NOT_LOCKED
-    e != null -> if (e.lockedAt(hz, q)) Verdict.LOCKED else Verdict.NOT_LOCKED
-    r.hz != hz || r.bits != 24 -> Verdict.NOT_LOCKED // No encoder to ask, but the format alone says no.
+    hardware -> if (r.hz == hz && r.bits == r.depth && r.quality == q) Verdict.REPORTED else Verdict.NOT_LOCKED
+    e != null -> if (e.lockedAt(hz, q, r.depth)) Verdict.LOCKED else Verdict.NOT_LOCKED
+    r.hz != hz || r.bits != r.depth -> Verdict.NOT_LOCKED // No encoder to ask, but the format alone says no.
     dump -> Verdict.UNVERIFIED
     else -> Verdict.NO_DUMP
 }
@@ -545,17 +562,18 @@ class Hop(
 
 class Encoder(val hz: Int, val bits: Int, val mode: String, val quality: String, val kbps: Int) {
     // The mode, not the kbps: HIGH runs at 909 kbps at 44.1 kHz, MID at 606.
-    fun lockedAt(hz: Int, q: Long) = this.hz == hz && bits == 24 && quality == Quality.name(q)
+    fun lockedAt(hz: Int, q: Long, depth: Int = 24) = this.hz == hz && bits == depth && quality == Quality.name(q)
 
     override fun toString() = "LDAC · ${specText(hz, bits, mode, kbps)} · $quality"
 }
 
 /** Runs dumpsys for one service and hands its output to [read], which may stop early; null on any failure. */
-private fun <T> dumpsys(service: String, read: (BufferedReader) -> T?): T? {
+private fun <T> dumpsys(service: String, timeoutMs: Long = DUMP_TIMEOUT_MS, read: (BufferedReader) -> T?): T? {
+    require(timeoutMs > 0) { "Dump timeout must be positive" }
     val p = try {
         // stderr joins stdout, which is read: a full, unread stderr pipe could otherwise stall the dump.
-        // -T: a service that hangs gives up after 2 s, not dumpsys's default 10 (the S25's whole dump takes ~0.35 s).
-        ProcessBuilder("dumpsys", "-T", "2000", service).redirectErrorStream(true).start()
+        // -T: at most 2 s, or a caller's remaining budget, not dumpsys's default 10.
+        ProcessBuilder("dumpsys", "-T", minOf(timeoutMs, DUMP_TIMEOUT_MS).toString(), service).redirectErrorStream(true).start()
     } catch (e: Exception) {
         Log.w(TAG, "dumpsys $service: no start", e)
         return null
@@ -573,7 +591,7 @@ private fun <T> dumpsys(service: String, read: (BufferedReader) -> T?): T? {
 /**
  * The LDAC encoder's real state from dumpsys, or null: without DUMP (granted over adb) not even tried.
  * Stops reading after the LDAC block: a full dump costs ~260 ms on the S25.
- * Null on the Astra too: its offloaded LDAC leaves no block in the dump.
+ * Null for offloaded LDAC too: no block in the dump (the Astra), or one without the encoder's lines (the Legion Tab).
  */
 fun Context.ldacEncoder() = if (dumpable()) dumpsys("bluetooth_manager") { parseLdac(it) } else null
 
@@ -602,18 +620,57 @@ fun parseLdac(r: BufferedReader): Encoder? {
 }
 
 /**
- * Whether the app that gets the play and pause keys plays (true) or waits (false), as Spotify paused does; null
- * without such an app, or without DUMP. The media session service's dump, not Bluetooth's: 4–20 KB, ~20 ms, and it
- * stops at that app's state.
+ * Whether the app that gets the play and pause keys plays (true) or waits (false), as Spotify paused does; [idle]
+ * without such an app, as right after a restart; null without DUMP or when the read failed. The media session
+ * service's dump, not Bluetooth's: 4–20 KB, ~20 ms, and it stops at that app's state.
  */
-fun Context.mediaPlaying() = if (dumpable()) dumpsys("media_session") { parsePlaying(it) } else null
+fun Context.mediaPlaying(timeoutMs: Long = DUMP_TIMEOUT_MS, idle: Boolean? = null) =
+    if (dumpable()) dumpsys("media_session", timeoutMs) { parsePlaying(it, idle) } else null
+
+const val SLEEP_WAIT_MS = 5000L // How long a lock waits for the stream to sleep after a pause: its standby delay is about 3 s
+const val SLEEP_POLL_MS = 100L
+const val PLAYING_CHECK_MS = 500L // How often the wait asks again whether the music plays
+
+/**
+ * After a pause the Bluetooth stream is still awake for its standby delay (about 3 s on a RedMagic, measured), and a
+ * hardware encoder takes no change until it sleeps. True once it does, within [limitMs], so a lock tapped right after
+ * a pause waits for that and goes on; false where it must refuse: the music plays (or plays again meanwhile), it
+ * can't be told from a pause ([playing] null: no DUMP, or the read failed), or the stream stays awake. The
+ * suppliers are asked as the wait goes on; [playing] gets the remaining budget for its read, and a late answer
+ * cannot allow a lock. [now] and [sleep] are the clock and the wait.
+ */
+fun waitForSleep(
+    awake: () -> Boolean,
+    playing: (Long) -> Boolean?,
+    now: () -> Long,
+    sleep: (Long) -> Unit,
+    limitMs: Long = SLEEP_WAIT_MS,
+): Boolean {
+    val end = now() + limitMs
+    val first = end - now()
+    if (first <= 0 || playing(first) != false || now() >= end) return false
+    var asked = now()
+    while (now() < end) {
+        if (!awake()) return now() < end
+        val left = end - now()
+        if (left <= 0) break
+        sleep(minOf(SLEEP_POLL_MS, left))
+        val at = now()
+        if (at < end && at - asked >= PLAYING_CHECK_MS) {
+            if (playing(end - at) != false) return false
+            asked = now()
+        }
+    }
+    return false
+}
 
 /**
  * From a media session dump: the session named in "Media button session is <package>/<tag>/<n> (userId=0)", then its
  * own block's "state=PlaybackState {state=PLAYING(3), …". Buffering, seeking or skipping counts as playing; stopped
- * as waiting, as Play starts it again; none, an error or no state at all as nothing to control.
+ * as waiting, as Play starts it again; none, an error or no state at all as nothing to control: [idle], as with no such
+ * session.
  */
-fun parsePlaying(r: BufferedReader): Boolean? {
+fun parsePlaying(r: BufferedReader, idle: Boolean? = null): Boolean? {
     var id = ""
     var mine = false
     while (true) {
@@ -622,7 +679,7 @@ fun parsePlaying(r: BufferedReader): Boolean? {
         if (id.isEmpty()) {
             if (l.startsWith("  Media button session is ")) {
                 id = l.removePrefix("  Media button session is ").substringBefore(" (userId")
-                if ('/' !in id) return null // "null": no app takes the keys.
+                if ('/' !in id) return idle // "null": no app takes the keys.
             }
             continue
         }
@@ -632,7 +689,7 @@ fun parsePlaying(r: BufferedReader): Boolean? {
             return when (t.substringAfter("state=PlaybackState {state=", "").substringAfter('(').substringBefore(')').toIntOrNull()) {
                 3, 4, 5, 6, 8, 9, 10, 11 -> true
                 1, 2 -> false
-                else -> null
+                else -> idle
             }
         }
     }

@@ -15,8 +15,8 @@
     <string name="playing_state">Not verified · checked when playback stops</string>
 
     <string name="lock_title">Lock</string>
-    <string name="lock_summary_hop">AAC → LDAC %1$s 24-bit · %2$s</string> <!-- %2$s: HIGH or MID, the encoder's names. -->
-    <string name="lock_summary_direct">LDAC %1$s 24-bit · %2$s</string>
+    <string name="lock_summary_hop">AAC → LDAC %1$s %2$d-bit · %3$s</string> <!-- %2$d: 24 or 32; %3$s: HIGH or MID, the encoder's names. -->
+    <string name="lock_summary_direct">LDAC %1$s %2$d-bit · %3$s</string>
     <string name="sample_rate">Sample rate</string> <!-- BCC's "Sample Rate", in the app's sentence case. -->
     <string name="sample_rate_recommended">Recommended sample rate</string>
     <string name="quality">Quality</string>
@@ -28,11 +28,9 @@
 
     <string name="pair">Pair headphones</string>
     <string name="locking">Locking…</string>
-    <string name="locked">Locked</string>
     <string name="not_locked">Not locked</string>
     <string name="kbps">%1$d kbps</string>
     <string name="failed">Failed</string>
-    <string name="unverified">Not verified</string> <!-- The tile, after a lock whose encoder couldn't be read. -->
     <string name="unverified_text">encoder not readable</string> <!-- After "Last lock 21:22 failed · ". -->
     <string name="unverified_state">Not verified · encoder not readable</string>
     <string name="no_dump_text">needs DUMP to read the encoder</string> <!-- After "Last lock 21:22 failed · ". -->
@@ -42,10 +40,6 @@
     <string name="bluetooth_off">Bluetooth off</string>
     <string name="bluetooth_timeout">Bluetooth didn\'t respond</string>
     <string name="pause_first">Pause playback first</string>
-
-    <!-- Tile names on nubia/RedMagic, whose round tiles hide the subtitle: two short lines at most. -->
-    <string name="tile_locked">LDAC Locked</string>
-    <string name="tile_pause">Pause first</string>
 
     <!-- The Sonos app's words. -->
     <string name="app_settings">App settings</string> <!-- Sonos's is "App preferences". -->
@@ -59,8 +53,8 @@
     <string name="copyright" translatable="false">LDAC Lock %1$s · Copyright © 2026 Stouthart</string>
     <string name="no_device">No headphones connected</string>
     <string name="battery">%1$d%%</string> <!-- The headphones' battery, in the device line. -->
-    <!-- The line under the format: a rate or two beside LDAC's own right above it, and its colour says what they
-         mean together: green for no resample, the warning colour for one that Sample rate avoids, grey for one
+    <!-- The line under the format: a rate or two beside LDAC's own right above it, and its color says what they
+         mean together: green for no resample, the warning color for one that Sample rate avoids, gray for one
          nothing changes. -->
     <!-- While an app plays past the mixer, on a direct output: that stream's rate. -->
     <string name="direct_at">Direct %1$s</string>
@@ -69,7 +63,7 @@
     <!-- RedMagic's mixer stays at one rate (48 kHz), as the README tells: LDAC at another, and music at another. -->
     <string name="mixer_at">Mixer %1$s</string>
     <string name="audio_mixer">Audio %1$s · mixer %2$s</string>
-    <!-- What the line's colour says, for TalkBack. -->
+    <!-- What the line's color says, for TalkBack. -->
     <string name="resample_none">No resampling</string>
     <string name="resample_ldac">Resampled to LDAC\'s rate</string>
     <string name="resample_mixer">Resampled by the mixer</string>
