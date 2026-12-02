@@ -101,6 +101,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     private var nextDirectRead: (() -> Unit)? = null // The one that waits behind it: the newest alone.
     private var displayedDirectCodecHz: Int? = null // The LDAC rate the direct line on screen was told against.
     private var ldacRates = 0 // The rates the headphones take for LDAC, as the codec's bits; read with the codec.
+    private var ldacDepths = 0 // The bit depths offered for LDAC, as the codec's bits; read with them.
     private var touched = 0 // Counts the times a Sample rate was chosen by hand: see follow().
     private var headphones: String? = null // The active headphones' address, once this screen has looked; else null.
     // The rate the music that plays asked for, and the headphones it was read for: where Sample rate stands at it,
@@ -201,7 +202,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
             Last.locking()
             startForegroundService(Intent(this, LockService::class.java))
         }
-        // Saved at once; the next lock, from here or the tile, aims at it. Never a lock by itself. It follows the
+        // Saved at once; the next lock aims at it. Never a lock by itself. It follows the
         // music that plays (follow), and stays where it is put until music is read again.
         for ((i, v) in rates.withIndex()) {
             v.text = khz(Rate.HZ[i])
@@ -401,6 +402,12 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         state.shown = true
     }
 
+    /** What a lock sends: the rate, the depth as the headphones' codecs were last read, and the quality. */
+    private fun summarize(p: Path?, hz: Int, q: Long) {
+        val s = if (p?.hardware == true) R.string.lock_summary_direct else R.string.lock_summary_hop
+        summary.text = getString(s, khz(hz), lockDepth(ldacDepths), Quality.name(q))
+    }
+
     private fun showLast() {
         val p = Phone.path(this)
         val hz = Rate.target(this, p) // Until one is chosen, the phone's own, known after the first lock.
@@ -409,10 +416,9 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         val q = Quality.target(this)
         for ((i, v) in qualities.withIndex()) v.text = getString(R.string.kbps, Quality.kbps(Quality.ALL[i], hz))
         quality.choose(Quality.ALL.indexOf(q), slide = true) // A slide only where the choice is a new one
-        val s = if (p?.hardware == true) R.string.lock_summary_direct else R.string.lock_summary_hop
-        summary.text = getString(s, khz(hz), Quality.name(q))
-        // A notice, as Pause playback first, is a lock refused, and a failed lock a problem too: in the warning colour.
-        // A lock that worked, in grey: the state line above already says Locked, in green.
+        summarize(p, hz, q)
+        // A notice, as Pause playback first, is a lock refused, and a failed lock a problem too: in the warning color.
+        // A lock that worked, in gray: the state line above already says Locked, in green.
         Last.notice?.let {
             last.text = it
             last.setTextColor(getColor(R.color.warning))
@@ -459,16 +465,17 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
     }
 
     /**
-     * Under the format: a rate or two beside LDAC's own, which the panel has right above, and a colour that says
-     * what they mean together: green for no resample, the warning colour for one that Sample rate avoids, grey for
-     * one nothing changes. TalkBack, which has no colour, is told the same in words (the line's state).
+     * Under the format: a rate or two beside LDAC's own, which the panel has right above, and a color that says
+     * what they mean together: green for no resample, the warning color for one that Sample rate avoids, gray for
+     * one nothing changes. TalkBack, which has no color, is told the same in words (the line's state).
      * While audio plays, the line goes by what was read ([music]). On a direct output, past the mixer: its rate, in
-     * green at LDAC's own and in the warning colour at another. Through a mixer that runs at LDAC's rate (software,
-     * Samsung): the audio's rate, the same way. Through a mixer of its own rate (hardware, RedMagic): the audio's
-     * rate and, where it differs, the mixer's, which resamples it whatever is set, in grey; LDAC at another rate than
-     * the mixer's adds a resample, in the warning colour. With nothing known of what plays ([music] null), on RedMagic
+     * green at LDAC's own and in the warning color at another. Through a mixer that runs at LDAC's rate (software,
+     * Samsung): the audio's rate, the same way. In both, music above LDAC's rates is gray with LDAC at the rate
+     * Sample rate follows it to ([atTopRate]). Through a mixer of its own rate (hardware, RedMagic): the audio's
+     * rate and, where it differs, the mixer's, which resamples it whatever is set, in gray; LDAC at another rate than
+     * the mixer's adds a resample, in the warning color. With nothing known of what plays ([music] null), on RedMagic
      * alone, whose mixer was measured at 48 kHz ([path] keeps no other measured rate): the mixer's rate, in the
-     * warning colour while LDAC is at another, and no guess at the audio's. Sample rate follows ([follow]).
+     * warning color while LDAC is at another, and no guess at the audio's. Sample rate follows ([follow]).
      */
     private fun note(c: BluetoothCodecConfig, path: Path?, music: Music? = null) {
         displayedDirectCodecHz = null
@@ -492,8 +499,9 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         val hz = music.hz
         val mixer = music.mixerHz
         val fixedMixer = path?.hardware == true && mixer != null
-        val unavoidable = fixedMixer && hz != mixer
-        val avoidable = c.hz != (if (fixedMixer) mixer else hz)
+        val top = !fixedMixer && atTopRate(hz, c.hz, ldacRates) // Resampled, and nothing to set
+        val unavoidable = top || fixedMixer && hz != mixer
+        val avoidable = !top && c.hz != (if (fixedMixer) mixer else hz)
         note.text = when {
             mixer == null -> getString(R.string.direct_at, khz(hz))
             fixedMixer && hz != mixer -> getString(R.string.audio_mixer, khz(hz), khz(mixer))
@@ -507,6 +515,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         note.stateDescription = getString(when {
             avoidable && unavoidable -> R.string.resample_both
             avoidable -> R.string.resample_ldac
+            top -> R.string.resample_top
             unavoidable -> R.string.resample_mixer
             else -> R.string.resample_none
         })
@@ -553,7 +562,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         advice = null
         showRateLabel()
         name.setText(message)
-        // Nothing to lock, as with Bluetooth off, in the warning colour; a request (Allow Nearby devices) stays plain.
+        // Nothing to lock, as with Bluetooth off, in the warning color; a request (Allow Nearby devices) stays plain.
         name.setTextColor(getColor(if (message == R.string.no_bluetooth) R.color.text else R.color.warning))
         meta.shown = false
         panel.shown = false
@@ -569,7 +578,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         nextDirectRead = null
         config = null // Set again below for an encoder read; until then no read shows a codec from before.
         showLast()
-        // A lock still running, from here or the tile, keeps its Locking… through a redraw, as the tile does; its result
+        // A lock still running keeps its Locking… through a redraw; its result
         // redraws the screen. One that never reported stops counting after a while: the screen then redraws itself.
         val locking = Last.isLocking
         lock.setText(if (locking) R.string.locking else R.string.lock_now)
@@ -610,6 +619,8 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         hiRes.shown = c.isLdac
         if (!again || !c.isLdac) spec.text = specText(c.hz, c.bits, c.mode) // On LDAC, encoder() sets it.
         val path = Phone.path(this)
+        ldacDepths = ldacBits(status)
+        summarize(path, Rate.target(this, path), Quality.target(this)) // Again: showLast ran before the codecs were read.
         // Past the mixer on a hardware path, through it on a software one: either way the music's rate can be read.
         val direct = started && !locking && c.isLdac && c.hz > 0 && path != null && dumpable() && audio.isMusicActive
         // Keep the last direct result while refreshing, but not against a different codec rate.
@@ -630,7 +641,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         if (!dumpable()) return encoder(null, c) // Not even tried without DUMP.
         // While music plays, a Bluetooth dump makes Samsung's audio skip: the encoder as last read stands while the
         // report is the same, else the report alone; it's read again once playback stops (see fresh).
-        if (audio.isMusicActive) return encoder(LastRead.get(this, d.address, c.reported()), c, cached = true)
+        if (audio.isMusicActive) return encoder(LastRead.get(this, d.address, c.reported(ldacDepths)), c, cached = true)
         read()
     }
 
@@ -673,7 +684,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         reading = true
         val g = gen
         val at = readFor
-        val r = config.reported()
+        val r = config.reported(ldacDepths)
         val lockAt = Last.at(this)
         Thread {
             val playing = audio.isMusicActive // Music that started since show(): no dump either.
@@ -744,7 +755,7 @@ class MainActivity : Activity(), BluetoothProfile.ServiceListener {
         spec.text = if (e == null) specText(c.hz, c.bits, c.mode) else specText(e.hz, e.bits, e.mode, e.kbps)
         val warn = R.drawable.ic_warning
         fun asOf(s: String) = if (cached) getString(R.string.checked_state, s, clock(LastRead.at(this))) else s
-        when (verdict(e, c.reported(), hz, q, hardware, dumpable())) {
+        when (verdict(e, c.reported(ldacDepths), hz, q, hardware, dumpable())) {
             Verdict.LOCKED -> state(R.drawable.ic_check, R.color.success, asOf(getString(R.string.locked_state, e?.quality)))
             // The Astra (offloaded LDAC): rate, bits and the reported quality, which its chip doesn't confirm.
             Verdict.REPORTED -> state(R.drawable.ic_check, R.color.text2, getString(R.string.locked_unreadable))

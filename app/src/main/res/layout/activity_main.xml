@@ -38,7 +38,8 @@
                         android:id="@+id/name"
                         android:layout_width="match_parent"
                         android:layout_height="wrap_content"
-                        android:fontFamily="sans-serif-medium"
+                        android:fontFamily="roboto"
+                        android:textFontWeight="500"
                         android:textColor="@color/text"
                         android:textSize="22sp" />
 
@@ -53,7 +54,7 @@
                 </LinearLayout>
             </LinearLayout>
 
-            <!-- Current codec; everything that needs Bluetooth starts hidden or greyed until show() fills it. -->
+            <!-- Current codec; everything that needs Bluetooth starts hidden or grayed until show() fills it. -->
             <LinearLayout
                 android:id="@+id/panel"
                 android:layout_width="match_parent"
@@ -90,7 +91,7 @@
                         android:textSize="34sp"
                         android:textStyle="bold" />
 
-                    <!-- Green, as a lock's line; its text in the ground's colour: white on the light green (5.1:1),
+                    <!-- Green, as a lock's line; its text in the ground's color: white on the light green (5.1:1),
                          near-black on the dark one (9.3:1). -->
                     <TextView
                         android:id="@+id/hi_res"
@@ -226,7 +227,7 @@
                 android:layout_marginTop="28dp"
                 android:text="@string/quality" />
 
-            <!-- HIGH and MID, labelled with their kbps at the chosen rate (909/606 or 990/660). -->
+            <!-- HIGH and MID, labeled with their kbps at the chosen rate (909/606 or 990/660). -->
             <nl.stouthart.ldaclock.Choices
                 android:id="@+id/quality"
                 android:layout_width="match_parent"
@@ -338,8 +339,8 @@
                         android:text="@string/dark" />
                 </nl.stouthart.ldaclock.Choices>
 
-                <!-- The version and copyright, last in App settings: 28dp below, as between settings, centred, in
-                     grey. -->
+                <!-- The version and copyright, last in App settings: 28dp below, as between settings, centered, in
+                     gray. -->
                 <TextView
                     android:id="@+id/copyright"
                     android:layout_width="match_parent"

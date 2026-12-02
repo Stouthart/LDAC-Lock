@@ -12,13 +12,19 @@ import org.junit.Test
 class DetectionTest {
     @Test
     fun detectionHolds() {
-        assertTrue(detectionHolds("fp", "fp", 3, 3, sameBoot = true))
-        assertFalse(detectionHolds("fp", "fp", 3, 4, sameBoot = true)) // A restart: offload may have been switched.
-        assertTrue(detectionHolds("fp", "fp", 3, 4, sameBoot = false)) // The screen and the tile show it meanwhile.
-        assertFalse(detectionHolds("old", "fp", 3, 3, sameBoot = false)) // A system update.
-        assertFalse(detectionHolds("fp", "fp", -1, -1, sameBoot = true)) // No boot count: a lock detects every time.
-        assertFalse(detectionHolds("fp", "fp", -1, 3, sameBoot = true)) // Saved before boots were kept.
-        assertFalse(detectionHolds(null, "fp", -1, 3, sameBoot = false)) // Never detected.
+        assertTrue(detectionHolds("fp", "fp", 3, 3, sameBoot = true, DETECTION_REVISION))
+        assertFalse(detectionHolds("fp", "fp", 3, 4, sameBoot = true, DETECTION_REVISION)) // A restart: offload may have been switched.
+        assertTrue(detectionHolds("fp", "fp", 3, 4, sameBoot = false, DETECTION_REVISION)) // The screen shows it meanwhile.
+        assertFalse(detectionHolds("old", "fp", 3, 3, sameBoot = false, DETECTION_REVISION)) // A system update.
+        assertFalse(detectionHolds("fp", "fp", -1, -1, sameBoot = true, DETECTION_REVISION)) // No boot count: a lock detects every time.
+        assertFalse(detectionHolds("fp", "fp", -1, 3, sameBoot = true, DETECTION_REVISION)) // Saved before boots were kept.
+        assertFalse(detectionHolds(null, "fp", -1, 3, sameBoot = false, DETECTION_REVISION)) // Never detected.
+    }
+
+    @Test
+    fun detectionsFromOlderRulesAreNotReused() {
+        assertFalse(detectionHolds("fp", "fp", 3, 3, sameBoot = true, savedRevision = 0))
+        assertFalse(detectionHolds("fp", "fp", 3, 3, sameBoot = false, savedRevision = 0))
     }
 
     @Test

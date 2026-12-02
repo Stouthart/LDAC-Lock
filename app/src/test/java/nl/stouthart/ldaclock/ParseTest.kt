@@ -2,6 +2,8 @@ package nl.stouthart.ldaclock
 
 import android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_192000
 import android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_44100
+import android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_48000
+import android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_88200
 import android.bluetooth.BluetoothCodecConfig.SAMPLE_RATE_96000
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -107,11 +109,37 @@ class ParseTest {
     }
 
     @Test
+    fun withNoMusicAppToAskTheCallerSaysWhetherItPlays() {
+        // Right after a restart no app takes the keys.
+        val none = arrayOf("  Media button session is null", "  Sessions Stack - have 0 sessions:")
+        assertEquals(false, parsePlaying(dump(*none), idle = false))
+        assertEquals(true, parsePlaying(dump(*none), idle = true))
+        // A read that failed stays unknown.
+        assertNull(parsePlaying(dump("*** SERVICE 'media_session' DUMP TIMEOUT (2000ms) EXPIRED ***"), idle = false))
+        assertNull(parsePlaying(dump("Global priority session is null"), idle = false))
+    }
+
+    @Test
     fun softwareOrHardware() {
         assertEquals(true, parseSoftware(dump(*ldacHigh)))
         // The Astra's dump: feature flags, the adapter's A2DP status, and no LDAC block.
         val astra = arrayOf("\t[■]: a2dp_cleanup_on_remove_device", "\t[ ]: a2dp_version14", "  A2dpOffloadEnabled: true", "  A2DP")
         assertEquals(false, parseSoftware(dump(*astra)))
+        // The Legion Tab's: offloaded too, with an LDAC block that has the codec's settings and no encoder lines.
+        val legion = arrayOf(
+            "  A2dpOffloadEnabled: true",
+            "A2DP LDAC State:",
+            "  Priority: 1000000",
+            "  Config: Rate=44100 Bits=32 Mode=STEREO",
+            "  Selectable: Rate=44100|48000|88200|96000 Bits=32 Mode=STEREO",
+            "  Local capability: Rate=44100|48000|88200|96000 Bits=32 Mode=STEREO",
+            "",
+            "A2DP APTX-ADAPTIVE State:",
+        )
+        assertEquals(false, parseSoftware(dump(*legion)))
+        assertNull(parseLdac(dump(*legion)))
+        // Another codec's quality line after that block isn't LDAC's.
+        assertEquals(false, parseSoftware(dump(*legion, "  LDAC quality mode : HIGH")))
         // No offload, and no LDAC block yet: software that hasn't started its encoder, not hardware.
         assertNull(parseSoftware(dump("\t[■]: a2dp_cleanup_on_remove_device", "  A2dpOffloadEnabled: false", "  A2DP")))
         // A field that only ends in the name isn't the adapter's status line.
@@ -249,6 +277,21 @@ class ParseTest {
     }
 
     @Test
+    fun aSoundLoadedWholeIsNotMusic() {
+        for (type in listOf("S", "F3 S")) {
+            val clip = row(48000, type = type)
+            for (tracks in listOf(arrayOf(clip, row(192000)), arrayOf(row(192000), clip))) {
+                val music = parseMusic(dump(*mixer(96000, *tracks)), hardware = false, codecHz = 96000)
+                assertEquals(192000, music?.hz)
+                assertEquals(96000, music?.mixerHz)
+            }
+            assertNull(parseMixedHz(dump(*mixer(96000, clip)), 96000)) // Alone it names no rate
+            assertEquals(44100, parseMixedHz(dump(*mixer(96000, row(44100)), *mixer(96000, clip)), 96000)) // A second mixer
+            assertNull(parseMixedHz(dump(*mixer(96000, clip, row(192000), row(176400))), 96000)) // Two streams still
+        }
+    }
+
+    @Test
     fun hardwareMusicUsesTheMeasuredMixerRateOnlyWithoutDirectPlayback() {
         val playing = mixer(96000, row(44100))
         val mixed = parseMusic(dump(*playing, *output(88200, active = 0)), hardware = true, codecHz = 48000)
@@ -316,6 +359,32 @@ class ParseTest {
         assertNull(matchRate(96000, SAMPLE_RATE_44100)) // Not offered: a lock would fall back
         assertNull(matchRate(44100, 0)) // Nothing known of the headphones
         assertNull(matchRate(192000, SAMPLE_RATE_192000)) // Not one of Sample rate's
+    }
+
+    @Test
+    fun sampleRateFollowsMusicAbove96WithinItsFamily() {
+        val all = SAMPLE_RATE_44100 or SAMPLE_RATE_48000 or SAMPLE_RATE_88200 or SAMPLE_RATE_96000
+        assertEquals(88200, matchRate(176400, all))
+        assertEquals(96000, matchRate(192000, all))
+        assertEquals(88200, matchRate(352800, all))
+        assertEquals(96000, matchRate(384000, all))
+        val cd = SAMPLE_RATE_44100 or SAMPLE_RATE_48000 // Headphones without the high rates
+        assertEquals(44100, matchRate(176400, cd))
+        assertEquals(48000, matchRate(192000, cd))
+        assertNull(matchRate(176400, SAMPLE_RATE_48000 or SAMPLE_RATE_96000)) // Never the other family
+        assertNull(matchRate(192000, SAMPLE_RATE_44100 or SAMPLE_RATE_88200))
+    }
+
+    @Test
+    fun above96IsAtTheTopOnlyAtTheRateFollowed() {
+        val all = SAMPLE_RATE_44100 or SAMPLE_RATE_48000 or SAMPLE_RATE_88200 or SAMPLE_RATE_96000
+        assertTrue(atTopRate(176400, 88200, all))
+        assertTrue(atTopRate(192000, 96000, all))
+        assertTrue(atTopRate(192000, 48000, SAMPLE_RATE_44100 or SAMPLE_RATE_48000)) // The best these take
+        assertFalse(atTopRate(176400, 44100, all)) // 88.2 would do better
+        assertFalse(atTopRate(176400, 96000, all)) // The other family
+        assertFalse(atTopRate(96000, 96000, all)) // LDAC's own: no resample
+        assertFalse(atTopRate(192000, 96000, 0)) // Nothing known of the headphones
     }
 
     @Test
